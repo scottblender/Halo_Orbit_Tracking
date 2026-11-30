@@ -44,6 +44,16 @@ def _corr(left,right):
     return (float(a@b/den) if den>0 else np.nan),len(a)
 
 
+def pooled_acf(records, lags):
+    """Channel ACF using only observed pairs at their original within-arc lags."""
+    acf = np.full((lags, records.shape[-1]), np.nan)
+    pairs = np.zeros_like(acf, dtype=int)
+    for lag in range(1, lags+1):
+        for c in range(records.shape[-1]):
+            acf[lag-1,c], pairs[lag-1,c] = _corr(records[:,lag:,c], records[:,:-lag,c])
+    return acf, pairs
+
+
 def residual_report(e,commands,lags=12):
     """ACF/CCF at actual lags, without joining across missing observations.
 
@@ -57,10 +67,7 @@ def residual_report(e,commands,lags=12):
     e=np.asarray(e)[:,1:]  # innovation[k+1] paired with command[k]
     arcs,n,channels=e.shape
     lags=min(lags,n//4)
-    acf=np.full((lags,channels),np.nan); pairs=np.zeros_like(acf,dtype=int)
-    for lag in range(1,lags+1):
-        for c in range(channels):
-            acf[lag-1,c],pairs[lag-1,c]=_corr(e[:,lag:,c],e[:,:-lag,c])
+    acf,pairs=pooled_acf(e,lags)
     def correlations(inputs):
         result=np.full((lags+1,channels,3),np.nan)
         counts=np.zeros_like(result,dtype=int)

@@ -24,6 +24,7 @@ from halo_tracking import stationkeeping_diagnostics as sd
 from halo_tracking import lso_diagnostics as ld
 from halo_tracking import lso_report_plots as plots
 from halo_tracking import lso_course_plots as course
+from halo_tracking import lso_evidence as evidence
 ROOT=Path.cwd()
 if not (ROOT/'configs').exists(): ROOT=ROOT.parent
 OUT=ROOT/'artifacts'/'stationkeeping'
@@ -144,6 +145,7 @@ for r in angle_checks:
     if r.get('mean_flags',0) or r.get('variance_flags',0):
         reading+=f" The segment check flags {r['mean_flags']} means and {r['variance_flags']} variances out of four."
     display(Markdown(f'**{name} {label}.** {reading}'))
+evidence.measurement_moments(orbit, offsets, 'training', OUT/'figures')
 course.ensemble_moments(orbit, offsets, 'training', OUT/'figures')
 course.sky_plane_comparison(orbit, offsets, 'training', OUT/'figures')
 course.angle_segments(orbit, offsets, angle_checks, training.seeds, 'training', OUT/'figures')
@@ -177,6 +179,17 @@ plots.spectra(orbit,spec,OUT/'figures')
 ('md', MEASURED_WELCH_TEXT),
 ('code', MEASURED_WELCH),
 ('md', r'''
+### What limits the burn-to-angle coherence?
+
+Use LSO 1 declination, the same channel as the worked stationarity example. Replay each training trajectory with its original initial state and zero burns. Evaluate ideal angles for both trajectories at the original observed epochs. This keeps the visibility and Welch windows identical. The plotted burn contribution is the commanded noiseless angle minus the matched no-burn angle. The initial-departure contribution is the no-burn angle minus the nominal angle. The sensor noise is measured minus noiseless at the actual simulated spacecraft state.
+
+Read the PSD and coherence together. The initial-departure PSD shows how much power is present even when commands are zero. The isolated burn response still moves through a phase-dependent orbit and sightline, so a pooled same-frequency linear fit can leave burn-driven power unexplained. High or low coherence describes that fit over these windows.
+'''),
+('code', '''
+matched_angles = evidence.matched_angle_records(orbit, training)
+evidence.burn_explanation(orbit, training.u, matched_angles, short, threshold, OUT/'figures')
+'''),
+('md', r'''
 ## 2. Structure — burn and noise paths
 
 The deterministic burn-response path **$G$** runs from commanded $\Delta v$ through the actuator gains, orbit dynamics and sightline geometry to the measured angles. At a given phase, the ideal angular response changes as the spacecraft moves and the LSO view changes.
@@ -191,12 +204,22 @@ The simulator uses nonlinear orbit dynamics and a nonlinear angle observation ma
 plots.diagram(orbit,OUT/'figures')
 '''),
 ('md', r'''
+### Verify the simulated sensor noise
+
+The experiment injects independent, zero-mean noise after the line-of-sight calculation. This simulator-only comparison recovers those draws by subtracting the ideal angle at the known true state. The raw measured offset can have serial structure from the trajectory even when the additive sensor noise is white. For an observed system, whiteness of fitted innovations alone cannot identify the physical point of noise entry.
+'''),
+('code', '''
+evidence.sensor_noise_acf(matched_angles, orbit.sigma_angle / sk.ARCSEC,
+                          orbit.settings['residual_lags'], OUT/'figures')
+'''),
+('md', r'''
 ### Check the physical response
 
-Compare the response to the same small impulse across phases. Compare the nonlinear propagation and state-transition prediction across departure amplitudes. Compute the Floquet multipliers from the one-orbit product of the state-transition matrices. A multiplier with magnitude above one identifies local open-loop growth.
+Compare the response to the same 1 mm/s impulse near the minimum and maximum sampled lunar ranges. Read both panels on the same displacement and elapsed-time scales. Compare the nonlinear propagation and state-transition prediction across departure amplitudes. Compute the Floquet multipliers from the one-orbit product of the state-transition matrices. A multiplier with magnitude above one identifies local open-loop growth.
 '''),
 ('code', '''
 diagnostics=physics.finite_horizon_diagnostics(orbit)
+evidence.matched_impulses(orbit, OUT/'figures')
 plots.structure(diagnostics,OUT/'figures')
 np.savez_compressed(OUT/'structure_diagnostics.npz',**diagnostics)
 '''),
@@ -268,11 +291,11 @@ np.savez_compressed(OUT/'uncontrolled.npz',day=no_day,output=no_y)
 ('md', r'''
 ### Conclusion and identification-loop decision
 
-**Experiment.** Segment and ensemble checks show phase-dependent statistics in the observed records. ADF and KPSS differ by channel and describe the available runs. In the main Welch windows, multiple coherence stays below 0.8. The isolated crossings in longer windows use eight averages and provide tentative frequency-domain evidence.
+**Experiment.** Segment and ensemble checks show phase-dependent statistics in the observed records. ADF and KPSS differ by channel and describe the available runs. In the main Welch windows, multiple coherence stays below 0.8. The isolated crossings in longer windows use eight averages and provide tentative frequency-domain evidence. For LSO 1 declination, the matched replay finds that burns dominate the lowest plotted frequency bin. Peak multiple coherence is about 0.32 both before and after isolating the burns. The physical effect of the commands can be large even when a pooled same-frequency linear fit explains little of the measured power.
 
 **Structure and orders.** Nonlinear propagation and sightline geometry motivate a phase-dependent six-state predictor. The local impulse sensitivity varies with phase, and the dominant Floquet multiplier has magnitude about 3.05. Those are direct checks of time variation and open-loop instability. They answer different questions from stationarity of the observed angles.
 
-**Validation and use.** The unit-gain baseline leaves no detectable burn-related or serial structure in the eligible validation innovations at the tested lags. It is a reference for identifying the gains in Notebook 02. The uncontrolled propagation motivates corrective burns. For a reliable single frequency-response description, return to the experiment and collect more independent excitation records over comparable phase intervals.
+**Validation and use.** The simulator injects white noise at the sensor. The truth-subtracted noise comparison checks that procedure, and the unit-gain baseline leaves no detectable burn-related or serial structure in the eligible validation innovations at the tested lags. It is a reference for identifying the gains in Notebook 02. The uncontrolled propagation motivates corrective burns. For a reliable single frequency-response description, return to the experiment and collect more independent excitation records over comparable phase intervals.
 '''),
 ('code', '''
 response=np.linalg.norm(diagnostics['impulse_sensitivity'],axis=(1,2))
@@ -487,6 +510,7 @@ for r in angle_rows:
                  f"{r['variance_flags']} variances out of four.")
     display(Markdown(f"**{name} {angle} ({'declination' if angle == 'delta' else 'right ascension'}).** "
                      + readings[r['reading']] + flags))
+evidence.measurement_moments(orbit, offsets, 'test', OUT/'figures')
 course.ensemble_moments(orbit, offsets, 'test', OUT/'figures')
 course.sky_plane_comparison(orbit, offsets, 'test', OUT/'figures')
 course.angle_segments(orbit, offsets, angle_rows, test.seeds, 'test', OUT/'figures')
@@ -521,7 +545,7 @@ for label, q in scores.items():
 ('md', r'''
 ### Check the burn path $G$ and noise path $H$
 
-An **innovation** is a measured angle minus its one-step prediction. For this check, the filter standardizes the innovations jointly using its predicted covariance, including correlations among visible angles at the same epoch. These standardized coordinates can mix visible angles, so the whiteness check refers to predictor coordinates. The test-record plots above report the individual measured angles.
+An **innovation** is a measured angle minus its one-step prediction. For this check, the filter standardizes the innovations jointly using its predicted covariance, including correlations among visible angles at the same epoch. These standardized coordinates can mix visible angles, so the whiteness check refers to predictor coordinates. The test-record plots above report the individual measured angles. The simulated sensor injection is verified separately in Notebook 01. These residual tests ask whether the fitted predictor leaves temporal or command-related structure after accounting for the observations.
 
 - **$G$, input–output dynamics.** If past commands still correlate with the innovation, the model may have missed a burn response. We correlate $u_k$ with the innovation at $k+1$ and later, across all three axes and all supported standardized coordinates. We redraw the independent open-loop commands for a maximum-correlation reference while keeping residuals and masks fixed. This screen preserves residual serial dependence and uses observed visibility as fixed. Its conclusion applies to the tested excitation, lags and measurements. The simulated visibility can depend on the trajectory, so this is a screening p-value conditional on the observed mask.
 - **$H$, noise and uncertainty.** If the filter models the predictable part of the angle errors, the innovations should have little residual serial correlation. Ljung–Box tests the longest uninterrupted run in each eligible test trajectory and coordinate. Holm adjustment accounts for the eligible family within each model. The error plots use original sample lags and omit missing pairs. A rejection can reflect dynamics, uncertainty tuning, or the measurement model, even though the simulated sensor noise is white by construction.
@@ -616,7 +640,7 @@ display(Markdown('The paired comparison uses one starting departure and one obse
 ('md', r'''
 ### Conclusion and identification-loop decision
 
-**Experiment and structure.** The observed angles have phase-dependent sample statistics, and the strength of stationarity evidence varies by channel. The measured Welch spectra provide limited evidence for a common linear frequency response over the observed phases. The physical checks show a phase-dependent impulse response and local open-loop growth. Use the nonlinear orbit and angle models for simulation and the phase-dependent local model for the predictor.
+**Experiment and structure.** The observed angles have phase-dependent sample statistics, and the strength of stationarity evidence varies by channel. The measured Welch spectra provide limited evidence for a common linear frequency response over the observed phases. The matched no-burn experiment in Notebook 01 distinguishes weak pooled coherence from a lack of physical burn response. The physical checks show a phase-dependent impulse response and local open-loop growth. Use the nonlinear orbit and angle models for simulation and the phase-dependent local model for the predictor.
 
 **Orders and estimate.** The three-coefficient global gain model minimizes nominal BIC. The nine- and eighteen-coefficient fits reduce the training loss, with $\Delta\mathrm{BIC}$ of 34.4 and 84.4. The best validation RMS has little separation from the three-window fit at the displayed precision. Retain the simpler gain law and compare it with the smoothed periodic fit under the same conditions.
 
