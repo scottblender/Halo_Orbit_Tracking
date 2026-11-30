@@ -17,6 +17,7 @@ from pathlib import Path
 import json
 import numpy as np
 from IPython.display import display, Markdown
+import matplotlib.pyplot as plt
 from halo_tracking import stationkeeping as physics
 from halo_tracking import lso_stationkeeping as sk
 from halo_tracking import stationkeeping_diagnostics as sd
@@ -29,7 +30,7 @@ OUT=ROOT/'artifacts'/'stationkeeping'
 OUT.mkdir(parents=True,exist_ok=True)
 COHERENCE_HEADERS = ['Output', 'Windows', 'Peak pairwise', 'Peak multiple',
                      'Multiple coherence ≥ screen [cycles/day]']
-plots.style()
+plt.rcParams.update(course.FIGURE_STYLE)
 def table(headers,rows):
     display(Markdown('| '+' | '.join(headers)+' |\\n| '+' | '.join(['---']*len(headers))+' |\\n'+
                      '\\n'.join('| '+' | '.join(map(str,row))+' |' for row in rows)))
@@ -57,14 +58,14 @@ course.measured_frf(angle_spectra[short], short, fs, threshold, OUT/'figures')
 '''
 
 MEASURED_WELCH_TEXT = r'''
-### Welch and FRF directly from measured angles
+### Measured-angle Welch spectra and FRF
 
 Following Studios 7–8 and Lecture 8, estimate the MIMO response separately for each visible angle. Matched Hann windows stay within uninterrupted runs. Pair the pre-burn angle at epoch $k$ with command $u_k$ to retain the physical delay. Short windows give more visible windows at the expense of frequency resolution. These PSD, gain, phase and coherence estimates summarize the sampled phases of the orbit. Short visibility intervals can leave much less averaging at one site than at another. The 16-sample plots use the windows that all sites can supply. The table also includes the longer-window estimates, so you can compare the frequencies and the amount of averaging before interpreting any peak.
 '''
 
 
 COHERENCE_TEXT = r'''
-### Where do the burn commands explain the output?
+### Where the commands explain output power
 
 Pairwise magnitude-squared coherence compares one command axis with one output. Multiple coherence uses all three command axes together. At frequency $f$, the fraction of the estimated output PSD accounted for by the best linear spectral fit is
 
@@ -95,6 +96,10 @@ A near-rectilinear halo orbit (NRHO) is a repeating path near the Moon. Small po
 | Estimated state $e_k$ | Three position and three velocity departures from the planned orbit |
 
 The identification data use independent, randomized open-loop burn commands to excite the three axes. The observation at epoch $k$ comes before burn $u_k$. Its first effect on a sampled angle can appear at $k+1$. The annual closed-loop guidance experiment uses a planner to select commands from the estimated departure.
+
+## 1. Experiment — excitation, sensors, and sampling
+
+The one-orbit records use independent commands on three axes. Check the cadence, line-of-sight coverage, stationarity, and spectral support before assigning a model structure. Trajectories keep their own starting state, time axis, and visibility gaps.
 '''),
 ('code', SETUP+'''
 orbit,data=sk.prepare_study(ROOT,OUT/'data')
@@ -104,25 +109,10 @@ print(f'LSO angle noise: {orbit.cfg["measurement"]["angle_sigma_arcsec"]:g} arcs
 table(['Site','Latitude [deg]','East longitude [deg]'],
       [(site['site']['name'],site['site']['latitude_deg'],site['site']['longitude_east_deg'])
        for site in orbit.sites])
-plots.inputs_outputs(orbit,training,OUT/'figures')
-'''),
-('md', r'''
-## What is actually measured?
-
-The deterministic burn-response path **$G$** runs from commanded $\Delta v$ through the actuator gains, orbit dynamics and sightline geometry to the measured angles. At a given phase, the ideal angular response changes as the spacecraft moves and the LSO view changes.
-
-$$z_{j,k}=h_j(t_k,x_k)+v_{j,k}$$
-
-The noise path **$H$** includes additive sensor noise $v_{j,k}$. The simulator adds independent, zero-mean Gaussian noise with a standard deviation of 1 arcsecond to each ideal angle, then masks invisible observations. The filter also allows uncertainty in state propagation. A state disturbance can carry into future angles. Independent sensor draws describe the simulated sensor, while the filter's innovations reveal how well the full predictor accounts for expected errors.
-
-We pool the training trajectories by adding their contributions to spectra or fits. Each trajectory keeps its own time axis, visibility gaps and starting state. Validation and test use different trajectories from training.
-'''),
-('code', '''
 plots.lso_measurements(orbit,training,OUT/'figures')
-plots.diagram(orbit,OUT/'figures')
 '''),
 ('md', r'''
-## Do the measured angles stay at a constant level?
+### Stationarity of the observed angle offsets
 
 Subtract the ideal angle on the reference orbit before testing. The resulting measured offset still includes real departure in the simulation and sensor noise. For each LSO angle we use its longest uninterrupted **training** record and show the seed, sample count and four-segment mean and variance checks. Gaps remain missing. Following Studio 6 and Lecture 6, compare the across-trajectory mean $\mu[t]$, standard deviation $\sigma[t]$ and paired-angle covariance by orbital epoch. Plot each selected run's four segment means, variances, autocovariance and ACF. The inter-angle CCF compares the joint lag structure over those segments.
 
@@ -160,7 +150,7 @@ course.angle_segments(orbit, offsets, angle_checks, training.seeds, 'training', 
 (OUT/'training_angle_stationarity.json').write_text(json.dumps(angle_checks,indent=2)+'\\n')
 '''),
 ('md', r'''
-## Welch spectra and empirical response
+### Nonparametric check of excitation and response
 
 Following Studios 7–8, use Hann windows with 50% overlap. Pool windows within separate trajectories using the same sample cadence. The multi-input, multi-output frequency response (FRF) estimate is $\hat G_{\mathrm{nav}}=\hat S_{yu}\hat S_{uu}^{-1}$. Here $y$ is the LSO-derived state estimate. The FRF therefore includes filtering and coast intervals, and describes the command-to-navigation path. The physical command-to-angle path also depends on orbital phase and which LSOs are in view.
 
@@ -187,25 +177,49 @@ plots.spectra(orbit,spec,OUT/'figures')
 ('md', MEASURED_WELCH_TEXT),
 ('code', MEASURED_WELCH),
 ('md', r'''
-## What changes with orbital phase?
+## 2. Structure — burn and noise paths
 
-We also check stationarity on the six estimated departure components of the first training trajectory. These values include filter updates when angles are available and propagated estimates during gaps.
+The deterministic burn-response path **$G$** runs from commanded $\Delta v$ through the actuator gains, orbit dynamics and sightline geometry to the measured angles. At a given phase, the ideal angular response changes as the spacecraft moves and the LSO view changes.
 
-To check the physics, apply the same small velocity perturbation at different phases and compare the resulting departures. Then compare a nonlinear propagation with the local state-transition matrix (STM) at several starting amplitudes. Finally, multiply the STMs over one orbit to obtain the **Floquet multipliers**, the periodic system's open-loop modes. A multiplier with magnitude above one signals growth each orbit. The time-varying and intermittently visible angle channels have no single global LTI pole-zero model.
+$$z_{j,k}=h_j(t_k,x_k)+v_{j,k}$$
+
+The noise path **$H$** includes additive sensor noise $v_{j,k}$. The simulator adds independent, zero-mean Gaussian noise with a standard deviation of 1 arcsecond to each ideal angle, then masks invisible observations. The filter also allows uncertainty in state propagation. A state disturbance can carry into future angles. Independent sensor draws describe the simulated sensor, while the filter's innovations reveal how well the full predictor accounts for expected errors.
+
+The simulator uses nonlinear orbit dynamics and a nonlinear angle observation map. The predictor linearizes about the nominal orbit. Keep the state-transition and observation matrices indexed by phase, and use the visible angle rows at each epoch.
 '''),
 ('code', '''
+plots.diagram(orbit,OUT/'figures')
+'''),
+('md', r'''
+### Check the physical response
+
+Compare the response to the same small impulse across phases. Compare the nonlinear propagation and state-transition prediction across departure amplitudes. Compute the Floquet multipliers from the one-orbit product of the state-transition matrices. A multiplier with magnitude above one identifies local open-loop growth.
+'''),
+('code', '''
+diagnostics=physics.finite_horizon_diagnostics(orbit)
+plots.structure(diagnostics,OUT/'figures')
+np.savez_compressed(OUT/'structure_diagnostics.npz',**diagnostics)
+'''),
+('md', r'''
+## 3. Orders — start with the physics state
+
+Use six departure states, three position and three velocity components. The burn starts affecting the sampled output one epoch after it is commanded. The unit-gain baseline fixes all three gains at one, so this notebook estimates zero actuator coefficients. The state dimension and sample timing come from the orbit model and experiment. Notebook 02 compares the complexity of the gain parameterization using BIC and independent validation trajectories.
+
+## 4. Estimate — run the unit-gain predictor
+
+Run the LSO filter with the physical state-transition and observation maps. It updates the state when angles are visible and propagates it through gaps. The training state plots describe the reconstructed departure. They provide an additional stationarity check alongside the observed-angle results.
+'''),
+('code', '''
+plots.inputs_outputs(orbit,training,OUT/'figures')
 names=['r x','r y','r z','v x','v y','v z']
 stationarity_rows=[sd.stationarity(training.y[0,:,c],names[c]) for c in range(6)]
 table(['Channel','ADF p','KPSS p*','Joint reading'],[(r['channel'],f"{r['adf_p']:.3g}",f"{r['kpss_p']:.3g}",r['reading']) for r in stationarity_rows])
 print('* KPSS table-bound warnings are retained in the saved report.')
 (OUT/'stationarity.json').write_text(json.dumps(stationarity_rows,indent=2)+'\\n')
 plots.stationarity(orbit,training,stationarity_rows,OUT/'figures')
-diagnostics=physics.finite_horizon_diagnostics(orbit)
-plots.structure(diagnostics,OUT/'figures')
-np.savez_compressed(OUT/'structure_diagnostics.npz',**diagnostics)
 '''),
 ('md', r'''
-## Do the baseline errors show a missing burn or noise response?
+## 5. Validate — held-out baseline innovations
 
 Use the physics-based STM with unit actuator gains on independent **validation** trajectories for a baseline. An innovation is the observed angle minus its one-step prediction. Scale the innovations jointly with the predicted covariance before applying two course checks.
 
@@ -241,7 +255,7 @@ else:
 display(Markdown(f'**G.** {g_reading} **H.** {h_reading}'))
 '''),
 ('md', r'''
-## Longer propagation shows uncontrolled growth
+## 6. Use the model — assess uncontrolled departure
 
 Propagate the same small initial departure continuously for **up to 24 orbits**, stopping at a declared 20,000 km departure cutoff or integration failure. Only the reference repeats. The spacecraft is never reset. A 3D Moon-centred orbit view shows the reference path, Moon and LSO locations. Its legend sits outside the plotting axes, alongside position and velocity growth panels.
 '''),
@@ -252,11 +266,13 @@ np.savez_compressed(OUT/'uncontrolled.npz',day=no_day,output=no_y)
 (OUT/'uncontrolled_summary.json').write_text(json.dumps(no_summary,indent=2)+'\\n')
 '''),
 ('md', r'''
-## What does this analysis establish?
+### Conclusion and identification-loop decision
 
-The spacecraft dynamics and the line-of-sight observation model are **nonlinear**. The STM and the varying sightline geometry give a **time-varying** local model around the reference orbit. Visible angle records show **nonstationary behavior**. The evidence varies by angle and interval. Since the response to the same burn varies with phase, use that phase dependence in the physics of both gain models. The global model can pool all phases to fit one gain per axis. The local model can pool repeated passages near the same phase to estimate effective gains.
+**Experiment.** Segment and ensemble checks show phase-dependent statistics in the observed records. ADF and KPSS differ by channel and describe the available runs. In the main Welch windows, multiple coherence stays below 0.8. The isolated crossings in longer windows use eight averages and provide tentative frequency-domain evidence.
 
-Notebook 02 compares the gain structures by training BIC and validation, checks $G$ and $H$ on independent test trajectories, and then asks whether either fitted model keeps the spacecraft inside the corridor with the same planner.
+**Structure and orders.** Nonlinear propagation and sightline geometry motivate a phase-dependent six-state predictor. The local impulse sensitivity varies with phase, and the dominant Floquet multiplier has magnitude about 3.05. Those are direct checks of time variation and open-loop instability. They answer different questions from stationarity of the observed angles.
+
+**Validation and use.** The unit-gain baseline leaves no detectable burn-related or serial structure in the eligible validation innovations at the tested lags. It is a reference for identifying the gains in Notebook 02. The uncontrolled propagation motivates corrective burns. For a reliable single frequency-response description, return to the experiment and collect more independent excitation records over comparable phase intervals.
 '''),
 ('code', '''
 response=np.linalg.norm(diagnostics['impulse_sensitivity'],axis=(1,2))
@@ -282,7 +298,48 @@ MODEL = [
 
 Three simulated **lunar surface observatories (LSOs)** track a spacecraft in a near-rectilinear halo orbit (NRHO). Each visible LSO reports two line-of-sight angles: right ascension ($\alpha$) and declination ($\delta$). The estimator combines these observations with past burn commands to infer the spacecraft's **position and velocity departure** from the reference orbit. The planner uses that estimate to choose the timing and three-axis velocity change ($\Delta v$) of a corrective burn. The corridor allows up to **10 km** of position departure and **0.1 m/s** of velocity departure.
 
-### Where the command and noise enter
+## 1. Experiment — excitation, sensors, and sampling
+
+Use eight open-loop training trajectories, four validation trajectories, and four final test trajectories. Commands excite the three burn axes independently. The sensors return right ascension and declination only while each site is visible. Use the training spectra to judge excitation and frequency resolution before choosing the predictor. Reserve the validation set for model selection and the final test set for the checks in Stage 5.
+'''),
+('code', SETUP+'''
+orbit,data=sk.restore_study(ROOT,OUT/'data')
+alpha = orbit.settings['alpha']
+table(['Split','Independent trajectories','Seed range'],
+      [(name,len(rec.seeds),f'{rec.seeds[0]}–{rec.seeds[-1]}')
+       for name,rec in data.items()])
+print(f'Measurement cadence: {orbit.dt_s/3600:.2f} hours. Independent sensor noise: '
+      f'{orbit.cfg["measurement"]["angle_sigma_arcsec"]:g} arcsec per angle.')
+'''),
+('md', r'''
+### Nonparametric check of the training experiment
+
+The Welch estimate below uses the known training commands and the reconstructed position from the baseline LSO filter. It checks how much frequency resolution and command-to-estimate coherence the record provides. The estimated FRF includes the filter and samples from different orbital phases. The structure stage uses the physical phase-dependent command-to-angle map. The validation stage tests the fitted predictor with independent measured angles.
+'''),
+('code', '''
+training = data['training']
+spectra = {}
+for L in sorted({orbit.settings['welch_length'], orbit.n}):
+    spectra[L] = sd.welch_bundle(training.u, training.y[:,:-1], 1/orbit.dt_s, L)
+table(['Window samples','Resolution [cycles/day]','Windows','Supported nonzero bins',
+       'X/Y/Z bins meeting coherence screen'],
+      [(L, f'{86400/(orbit.dt_s*L):.3g}', q['segments'],
+        f"{np.sum(q['supported'][1:])}/{len(q['supported'])-1}",
+        ' / '.join(str(np.count_nonzero(q['coherence'][1:,c,c][q['supported'][1:]]
+                       >= orbit.settings['coherence_threshold'])) for c in range(3)))
+       for L,q in spectra.items()])
+print(f"The pairwise coherence screen is {orbit.settings['coherence_threshold']:.2f}. "
+      "Short windows yield more averages. Full-orbit windows resolve one cycle per orbit.")
+spec = spectra[orbit.settings['welch_length']]
+plots.spectra(orbit, spec, OUT/'figures')
+'''),
+('md', COHERENCE_TEXT),
+('code', NAVIGATION_COHERENCE),
+('md', MEASURED_WELCH_TEXT),
+('code', MEASURED_WELCH),
+('md', r'''
+## 2. Structure — burn and noise paths
+
 
 - **Burn path ($G$).** The commanded burn $u_k$ changes velocity through actuator gains $g(\phi_k)$. Gravity propagates the resulting departure $e$ and the LSO geometry maps it to angles. The LSO measurement at epoch $k$ comes before the burn at $k$, so the first affected sampled angle is at $k+1$.
 - **Noise path ($H$).** The simulator adds independent Gaussian sensor noise ($1$ arcsec standard deviation) to each ideal angle and then applies the visibility mask. The filter also allows state prediction uncertainty through $Q$, including burn uncertainty in the annual extended filter. A state disturbance can propagate into future angles, even when the sensor noise itself is white.
@@ -295,51 +352,7 @@ $$
 $A_k$ is the state-transition matrix (STM) that propagates a small departure for one sample. $B_k$ maps the burn through that step. $C_{j,k}$ is the local slope of the sightline angles with respect to the departure. The filter uses only its visible rows. The nonlinear simulation supplies the spacecraft truth for scoring and generating synthetic observations. The fit uses the measured angles and commands. A grey box is appropriate because the orbit and sensor geometry give $A_k$, $B_k$ and $C_{j,k}$ directly, leaving the actuator gains to be estimated from data.
 '''),
 ('md', r'''
-## 1. Are the measured angles stationary?
-
-First subtract the angle predicted on the reference orbit. This accounts for the nominal sightline motion and leaves the **measured angle offset**, which still contains spacecraft departure and sensor noise. We use the longest uninterrupted test run for each angle and print its trajectory seed and length. We also compare means and variances across four subsegments with correlation-aware bands, as in Studio 6. A flag counts a subsegment outside the approximate 95% band around the segment average. The ensemble plots show $\mu[t]$, $\sigma[t]$ and paired-angle covariance at each epoch across test trajectories. The segment autocovariance, ACF and inter-angle CCF show the lag structure across four parts of a contiguous run.
-
-At the 5% level, **ADF** tests a unit-root null and **KPSS** tests a constant-level stationarity null. ADF rejection plus KPSS non-rejection supports level stationarity for that run. If both reject, some behavior departs from the simple level-stationary model even though ADF rejects a unit root. The tests describe these observed records. The phase dependence of the spacecraft dynamics is a separate question.
-'''),
-('code', SETUP+'''
-orbit,data=sk.restore_study(ROOT,OUT/'data')
-test = data['test']
-alpha = orbit.settings['alpha']
-offsets = sk.measured_angle_offsets(orbit, test)
-angle_rows = ld.stationarity_rows(offsets)
-course.stationarity_example(orbit, offsets, angle_rows, test.seeds, 'test', OUT/'figures')
-
-def test_p(value):
-    return '—' if value is None else f'{value:.3g}'
-
-table(['Measured offset','Test seed','Consecutive samples','ADF p','KPSS p*',
-       'Mean flags / 4','Variance flags / 4','Reading'],
-      [(r['channel'],test.seeds[r['arc']],r['contiguous_samples'],
-        test_p(r['adf_p']),test_p(r['kpss_p']),r.get('mean_flags','—'),
-        r.get('variance_flags','—'),r['reading']) for r in angle_rows])
-print('* KPSS reports table bounds when the p-value falls outside its tabulation.')
-readings = {
-    'supports level stationarity': 'The run supports a constant level by ADF and KPSS. Check the segment flags for changes these two tests may miss.',
-    'conflicting tests': 'ADF rejects a unit root and KPSS rejects level stationarity. A model with a constant mean over this run is questionable.',
-    'evidence against level stationarity': 'KPSS rejects a constant level and ADF cannot rule out a unit root. Treat a constant level over this run as unsupported.',
-    'inconclusive / low power': 'Neither test rejects. The run gives too little evidence to decide whether a constant level is reasonable.',
-    'insufficient contiguous observations': 'Visibility leaves too few consecutive angles for these tests.'
-}
-for r in angle_rows:
-    name, angle = r['channel'].rsplit(' ',1)
-    flags = ''
-    if r.get('mean_flags', 0) or r.get('variance_flags', 0):
-        flags = (f" The segment check flags {r['mean_flags']} means and "
-                 f"{r['variance_flags']} variances out of four.")
-    display(Markdown(f"**{name} {angle} ({'declination' if angle == 'delta' else 'right ascension'}).** "
-                     + readings[r['reading']] + flags))
-course.ensemble_moments(orbit, offsets, 'test', OUT/'figures')
-course.sky_plane_comparison(orbit, offsets, 'test', OUT/'figures')
-course.angle_segments(orbit, offsets, angle_rows, test.seeds, 'test', OUT/'figures')
-(OUT/'measured_angle_stationarity.json').write_text(json.dumps(angle_rows,indent=2)+'\\n')
-'''),
-('md', r'''
-## 2. How does a burn change the measured angles?
+### Check the phase-dependent impulse response
 
 $G$ is a **phase-dependent** command-to-angle map. For a burn at epoch $k$, the first-sample map is $C_{k+1}B_k\operatorname{diag}(g_k)$. At later samples, the intervening STMs propagate that same departure before the observation map acts. The table compares the ideal responses at several equally spaced burn phases. An LSO supplies those angles to the filter only when visible.
 
@@ -378,40 +391,17 @@ display(Markdown(f'**Open-loop stability.** The dominant mode grows by about {ab
     response=response_rows, multipliers=[[m.real,m.imag] for m in modes]),indent=2)+'\\n')
 '''),
 ('md', r'''
-## Welch and FRF checks on the training commands
+## 3. Orders — compare the gain parameterizations
 
-The Welch estimate below uses the known training commands and the reconstructed position from the baseline LSO filter. It checks how much frequency resolution and command-to-estimate coherence the record provides. The estimated FRF includes the filter and samples from different orbital phases. Section 2 computes the physical phase-dependent command-to-angle map. The held-out residual section checks $G$ and $H$ using measured angles.
+Keep the physical six-state dimension and one-sample burn-to-angle timing in all candidates. Compare the complexity of the gain law with **3 coefficients** for global gains, **9** for three phase windows, and **18** for six phase windows. The periodic laws interpolate between phase knots with wraparound. All candidates use the same phase-dependent state-transition and measurement geometry.
+
+Compare unsmoothed fits on the same training epochs by nominal BIC. The criterion is $2J+d\log N$, where $J$ is half the standardized innovation sum of squares, $d$ is the gain coefficient count, and $N$ is the number of epochs with measurements. The common innovation covariance schedule makes the log-determinant cancel. The independent validation trajectories provide a second check through one-step innovation RMS. The test trajectories enter only after this comparison.
+
+## 4. Estimate — fit gains by prediction error
+
+Estimate each gain law from the eight training trajectories by minimizing one-step angular innovations standardized by their joint predicted covariance. This is a weighted prediction-error fit using measured angles and commanded burns. Evaluate unsmoothed candidates for selection, and retain the smoothed six-window fit as the periodic comparison for the final test and annual trial.
 '''),
 ('code', '''
-training = data['training']
-spectra = {}
-for L in sorted({orbit.settings['welch_length'], orbit.n}):
-    spectra[L] = sd.welch_bundle(training.u, training.y[:,:-1], 1/orbit.dt_s, L)
-table(['Window samples','Resolution [cycles/day]','Windows','Supported nonzero bins',
-       'X/Y/Z bins meeting coherence screen'],
-      [(L, f'{86400/(orbit.dt_s*L):.3g}', q['segments'],
-        f"{np.sum(q['supported'][1:])}/{len(q['supported'])-1}",
-        ' / '.join(str(np.count_nonzero(q['coherence'][1:,c,c][q['supported'][1:]]
-                       >= orbit.settings['coherence_threshold'])) for c in range(3)))
-       for L,q in spectra.items()])
-print(f"The pairwise coherence screen is {orbit.settings['coherence_threshold']:.2f}. "
-      "Short windows yield more averages. Full-orbit windows resolve one cycle per orbit.")
-spec = spectra[orbit.settings['welch_length']]
-plots.spectra(orbit, spec, OUT/'figures')
-'''),
-('md', COHERENCE_TEXT),
-('code', NAVIGATION_COHERENCE),
-('md', MEASURED_WELCH_TEXT),
-('code', MEASURED_WELCH),
-('md', r'''
-## 3. Do the trajectories support phase-dependent actuator gains?
-
-The **global-gain** model pools all training trajectories and phases into one gain per burn axis. The **periodic-gain** model pools independent passes through the same orbital phases, interpolates between six overlapping phase windows, and smooths neighboring gains across the end of the orbit. Both use phase-dependent STMs and measurement geometry. The simulator uses constant actuator gains, so phase-dependent fitted gains can absorb discrepancies between the nonlinear simulation and the linearized predictor.
-
-The fit minimizes joint, covariance-standardized one-step angular innovations on eight open-loop training trajectories. Four independent trajectories support validation and four support the final test. For the BIC comparison, fit the phase-window alternatives **without** smoothing on the same training epochs. The nominal BIC difference combines the Gaussian innovation sum of squares and the parameter penalty $d\log N$ (with $N$ measured epochs and $d$ gain coefficients). The innovation covariance schedule is fixed across the candidates, so its log-determinant cancels. The criterion is a relative comparison under the working innovation model. Short records and residual dependence limit its interpretation. The smoothed six-window candidate is evaluated separately with the global model for the test and annual trial.
-'''),
-('code', SETUP+'''
-orbit,data=sk.restore_study(ROOT,OUT/'data')
 global_fit=sk.fit_greybox(orbit,data['training'])
 fit=sk.fit_periodic_greybox(orbit,data['training'],
     windows=orbit.settings['periodic_gain_windows'],
@@ -456,7 +446,54 @@ display(Markdown(f"**Model selection.** The lowest nominal BIC is **{best['model
 (OUT/'gain_model_selection.json').write_text(json.dumps(selection,indent=2)+'\\n')
 '''),
 ('md', r'''
-## 4. Do the angular updates improve held-out navigation?
+## 5. Validate — independent test trajectories
+
+Freeze the fitted candidates before inspecting the final test set. Describe the test angle records first, then check one-step prediction, free simulation, and the two residual conditions. Both fitted gain laws see the same test trajectories.
+'''),
+('md', r'''
+### Characterize the independent test records
+
+First subtract the angle predicted on the reference orbit. This accounts for the nominal sightline motion and leaves the **measured angle offset**, which still contains spacecraft departure and sensor noise. We use the longest uninterrupted test run for each angle and print its trajectory seed and length. We also compare means and variances across four subsegments with correlation-aware bands, as in Studio 6. A flag counts a subsegment outside the approximate 95% band around the segment average. The ensemble plots show $\mu[t]$, $\sigma[t]$ and paired-angle covariance at each epoch across test trajectories. The segment autocovariance, ACF and inter-angle CCF show the lag structure across four parts of a contiguous run.
+
+At the 5% level, **ADF** tests a unit-root null and **KPSS** tests a constant-level stationarity null. ADF rejection plus KPSS non-rejection supports level stationarity for that run. If both reject, some behavior departs from the simple level-stationary model even though ADF rejects a unit root. The tests describe these observed records. The phase dependence of the spacecraft dynamics is a separate question.
+'''),
+('code', '''
+test = data['test']
+offsets = sk.measured_angle_offsets(orbit, test)
+angle_rows = ld.stationarity_rows(offsets)
+course.stationarity_example(orbit, offsets, angle_rows, test.seeds, 'test', OUT/'figures')
+
+def test_p(value):
+    return '—' if value is None else f'{value:.3g}'
+
+table(['Measured offset','Test seed','Consecutive samples','ADF p','KPSS p*',
+       'Mean flags / 4','Variance flags / 4','Reading'],
+      [(r['channel'],test.seeds[r['arc']],r['contiguous_samples'],
+        test_p(r['adf_p']),test_p(r['kpss_p']),r.get('mean_flags','—'),
+        r.get('variance_flags','—'),r['reading']) for r in angle_rows])
+print('* KPSS reports table bounds when the p-value falls outside its tabulation.')
+readings = {
+    'supports level stationarity': 'The run supports a constant level by ADF and KPSS. Check the segment flags for changes these two tests may miss.',
+    'conflicting tests': 'ADF rejects a unit root and KPSS rejects level stationarity. A model with a constant mean over this run is questionable.',
+    'evidence against level stationarity': 'KPSS rejects a constant level and ADF cannot rule out a unit root. Treat a constant level over this run as unsupported.',
+    'inconclusive / low power': 'Neither test rejects. The run gives too little evidence to decide whether a constant level is reasonable.',
+    'insufficient contiguous observations': 'Visibility leaves too few consecutive angles for these tests.'
+}
+for r in angle_rows:
+    name, angle = r['channel'].rsplit(' ',1)
+    flags = ''
+    if r.get('mean_flags', 0) or r.get('variance_flags', 0):
+        flags = (f" The segment check flags {r['mean_flags']} means and "
+                 f"{r['variance_flags']} variances out of four.")
+    display(Markdown(f"**{name} {angle} ({'declination' if angle == 'delta' else 'right ascension'}).** "
+                     + readings[r['reading']] + flags))
+course.ensemble_moments(orbit, offsets, 'test', OUT/'figures')
+course.sky_plane_comparison(orbit, offsets, 'test', OUT/'figures')
+course.angle_segments(orbit, offsets, angle_rows, test.seeds, 'test', OUT/'figures')
+(OUT/'measured_angle_stationarity.json').write_text(json.dumps(angle_rows,indent=2)+'\\n')
+'''),
+('md', r'''
+### Check one-step prediction and free simulation
 
 Compare each model's state estimate against the simulator's truth. The free prediction uses the first angular update and the known burn commands, then coasts without more angles. The updated estimate uses angles every time an LSO is visible. The angular RMSE below is the one-step error **before** using that epoch's measurement.
 '''),
@@ -482,9 +519,9 @@ for label, q in scores.items():
                      f"and {coast:.3f} km in free prediction."))
 '''),
 ('md', r'''
-## 5. Do the residuals support the burn path $G$ and the noise path $H$?
+### Check the burn path $G$ and noise path $H$
 
-An **innovation** is a measured angle minus its one-step prediction. For this check, the filter standardizes the innovations jointly using its predicted covariance, including correlations among visible angles at the same epoch. These standardized coordinates can mix visible angles, so the whiteness check refers to predictor coordinates. Section 1 reports the individual measured angles.
+An **innovation** is a measured angle minus its one-step prediction. For this check, the filter standardizes the innovations jointly using its predicted covariance, including correlations among visible angles at the same epoch. These standardized coordinates can mix visible angles, so the whiteness check refers to predictor coordinates. The test-record plots above report the individual measured angles.
 
 - **$G$, input–output dynamics.** If past commands still correlate with the innovation, the model may have missed a burn response. We correlate $u_k$ with the innovation at $k+1$ and later, across all three axes and all supported standardized coordinates. We redraw the independent open-loop commands for a maximum-correlation reference while keeping residuals and masks fixed. This screen preserves residual serial dependence and uses observed visibility as fixed. Its conclusion applies to the tested excitation, lags and measurements. The simulated visibility can depend on the trajectory, so this is a screening p-value conditional on the observed mask.
 - **$H$, noise and uncertainty.** If the filter models the predictable part of the angle errors, the innovations should have little residual serial correlation. Ljung–Box tests the longest uninterrupted run in each eligible test trajectory and coordinate. Holm adjustment accounts for the eligible family within each model. The error plots use original sample lags and omit missing pairs. A rejection can reflect dynamics, uncertainty tuning, or the measurement model, even though the simulated sensor noise is white by construction.
@@ -534,7 +571,7 @@ np.savez_compressed(OUT/'residual_checks.npz',**{k:v for k,v in residual.items()
 (OUT/'optical_residual_summary.json').write_text(json.dumps({k:v for k,v in residual.items() if not isinstance(v,np.ndarray)},indent=2)+'\\n')
 '''),
 ('md', r'''
-## 6. Do the burn commands keep the spacecraft within the corridor?
+## 6. Use the model — one-year station-keeping
 
 Guidance uses only the LSO-derived departure estimate, with state updates at every measurement sample and planner calls at every measurement sample (about 1.5 hours). Candidate burns are checked by nonlinear propagation. The one-year run reports sampled corridor performance and the cumulative commanded Δv from the actual simulated impulses.
 
@@ -577,16 +614,17 @@ for model, q in comparison.items():
 display(Markdown('The paired comparison uses one starting departure and one observation-noise seed.'))
 '''),
 ('md', r'''
-## 7. What the grey box can support
+### Conclusion and identification-loop decision
 
-The spacecraft dynamics and sightline observations are **nonlinear**. The local model is **time-varying** even with constant actuator gains. Section 2 shows how the same burn produces different angular responses at different phases. The visible angle records show **nonstationary behavior**, with channel-specific evidence in the moment, segment and ADF/KPSS results in Section 1.
+**Experiment and structure.** The observed angles have phase-dependent sample statistics, and the strength of stationarity evidence varies by channel. The measured Welch spectra provide limited evidence for a common linear frequency response over the observed phases. The physical checks show a phase-dependent impulse response and local open-loop growth. Use the nonlinear orbit and angle models for simulation and the phase-dependent local model for the predictor.
 
-The grey box supports orbit estimation in this experiment. The angular updates improve held-out position and velocity estimates, and the global gain fit is the simpler baseline favored by BIC and validation. The held-out tests find no detectable dependence on past burns or violations of whiteness in the eligible standardized innovation runs. These findings apply to the measured phases and lags. The paired annual trial has one starting departure and one noise seed, so it gives an example of corridor performance for each model.
+**Orders and estimate.** The three-coefficient global gain model minimizes nominal BIC. The nine- and eighteen-coefficient fits reduce the training loss, with $\Delta\mathrm{BIC}$ of 34.4 and 84.4. The best validation RMS has little separation from the three-window fit at the displayed precision. Retain the simpler gain law and compare it with the smoothed periodic fit under the same conditions.
 
-For guidance, compare the single-burn planner against **output-feedback model predictive control (MPC)**, which can optimize several future burns under corridor and command constraints and replan as new estimates arrive. Also benchmark the differential-correction and minimization variants of x-axis crossing targeting, with and without covariance-aware prediction, from Shimane et al. (arXiv:2512.01182v4). Use matched starting departures and noise seeds to compare full-year corridor passes and cumulative commanded $\Delta v$.
+**Validation.** On independent tests, both gains give about 0.37 km updated position RMSE. The command–innovation screens give $p=0.715$ and $0.620$ for global and periodic gains, with 0 of 24 adjusted Ljung–Box rejections for either fit. These checks support one-step prediction over the observed lags and visibility intervals. Free-propagation errors and annual corridor performance come from separate checks.
 
-For identification, investigate phase- and visibility-dependent innovation structure before adding parameters. A local output-error (OE) benchmark assumes noise at the angle output. A local Box–Jenkins (BJ) benchmark can model a separate colored disturbance path if the records support estimating it. Compare both paths on independent trajectories in the same phase and visibility ranges.
+**Use and loop-back.** In the paired example, global gains stay within the sampled corridor for the year and command 6.47 m/s. The periodic-gain case exits the velocity corridor near day 91.8 and commands 6.61 m/s over the simulated year. Use the global fit as the baseline for this application. The periodic case sends the control comparison back to validation over additional starting departures and noise realizations. A detectable burn–innovation pattern would send identification back to the gain law or excitation design. Detectable serial structure would send it back to the disturbance or measurement model.
 ''')]
+
 
 
 def check_snapshot(path, expected):
