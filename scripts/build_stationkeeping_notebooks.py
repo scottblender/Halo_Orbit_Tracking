@@ -55,7 +55,7 @@ threshold = orbit.settings['coherence_threshold']
 table(COHERENCE_HEADERS, course.coherence_rows(
     [(f'LSO {c//2+1} {("α", "δ")[c%2]} · {L} samples', q, 0)
      for L, channels in angle_spectra.items() for c, q in enumerate(channels)], threshold))
-course.measured_frf(angle_spectra[short], short, fs, threshold, OUT/'figures')
+
 '''
 
 MEASURED_WELCH_TEXT = r'''
@@ -81,7 +81,7 @@ threshold = orbit.settings['coherence_threshold']
 table(COHERENCE_HEADERS, course.coherence_rows(
     [(f'{axis} position · {q["length"]} samples', q, c)
      for q in (spec, spectra[orbit.n]) for c, axis in enumerate('XYZ')], threshold))
-course.navigation_frf(spec, threshold, OUT/'figures')
+
 '''
 
 INTRO = [
@@ -100,7 +100,7 @@ The identification data use independent, randomized open-loop burn commands to e
 
 ## 1. Experiment — excitation, sensors, and sampling
 
-The one-orbit records use independent commands on three axes. Check the cadence, line-of-sight coverage, stationarity, and spectral support before assigning a model structure. Trajectories keep their own starting state, time axis, and visibility gaps.
+Following Lecture 2, define the commanded burn as the input and the visible LSO angles as the measured output. The physics supplies the state transitions and sightline map. Notebook 02 estimates the unknown actuator gains. The one-orbit records use independent commands on three axes. Check the cadence, line-of-sight coverage, stationarity, and spectral support before assigning a model structure. Trajectories keep their own starting state, time axis, and visibility gaps.
 '''),
 ('code', SETUP+'''
 orbit,data=sk.prepare_study(ROOT,OUT/'data')
@@ -110,6 +110,7 @@ print(f'LSO angle noise: {orbit.cfg["measurement"]["angle_sigma_arcsec"]:g} arcs
 table(['Site','Latitude [deg]','East longitude [deg]'],
       [(site['site']['name'],site['site']['latitude_deg'],site['site']['longitude_east_deg'])
        for site in orbit.sites])
+evidence.open_loop_diagram(orbit, OUT/'figures')
 plots.lso_measurements(orbit,training,OUT/'figures')
 '''),
 ('md', r'''
@@ -146,9 +147,7 @@ for r in angle_checks:
         reading+=f" The segment check flags {r['mean_flags']} means and {r['variance_flags']} variances out of four."
     display(Markdown(f'**{name} {label}.** {reading}'))
 evidence.measurement_moments(orbit, offsets, 'training', OUT/'figures')
-course.ensemble_moments(orbit, offsets, 'training', OUT/'figures')
 course.sky_plane_comparison(orbit, offsets, 'training', OUT/'figures')
-course.angle_segments(orbit, offsets, angle_checks, training.seeds, 'training', OUT/'figures')
 (OUT/'training_angle_stationarity.json').write_text(json.dumps(angle_checks,indent=2)+'\\n')
 '''),
 ('md', r'''
@@ -172,7 +171,7 @@ display(Markdown(f"**Resolution and support.** The orbital fundamental is {cycle
                  f"The {spec['length']}-sample window resolves {86400/(orbit.dt_s*spec['length']):.3f} "
                  "cycles/day, so use it to examine broader frequency content. "
                  "A full-orbit window resolves the fundamental with one window per trajectory."))
-plots.spectra(orbit,spec,OUT/'figures')
+
 '''),
 ('md', COHERENCE_TEXT),
 ('code', NAVIGATION_COHERENCE),
@@ -312,6 +311,18 @@ display(Markdown(f'**Measured angles.** KPSS rejects level stationarity at 5% fo
 support=sum(r['adf_p']<.05 and r['kpss_p']>=.05 for r in stationarity_rows)
 display(Markdown(f'**Observed evidence:** horizon sensitivity varies by a factor of {response.max()/response.min():.2g} across phase, the largest one-orbit multiplier is {radius:.3g}, and {support}/6 reconstructed state channels give the ADF/KPSS combination supporting level stationarity.'))
 display(Markdown('**Stability conclusion:** '+('the multiplier outside the unit circle identifies a locally unstable mode, and the extended uncontrolled trajectory shows its finite-time consequences.' if radius>1.001 else 'these multiplier calculations do not robustly resolve instability.')))
+'''),
+('md', r'''
+## Supporting channel figures
+
+The full channel plots give the context for the worked examples and use the same visibility and spectral conventions.
+'''),
+('code', '''
+course.ensemble_moments(orbit, offsets, 'training', OUT/'figures')
+course.angle_segments(orbit, offsets, angle_checks, training.seeds, 'training', OUT/'figures')
+plots.spectra(orbit, spec, OUT/'figures')
+course.navigation_frf(spec, threshold, OUT/'figures')
+course.measured_frf(angle_spectra[short], short, fs, threshold, OUT/'figures')
 ''')]
 
 
@@ -354,7 +365,7 @@ table(['Window samples','Resolution [cycles/day]','Windows','Supported nonzero b
 print(f"The pairwise coherence screen is {orbit.settings['coherence_threshold']:.2f}. "
       "Short windows yield more averages. Full-orbit windows resolve one cycle per orbit.")
 spec = spectra[orbit.settings['welch_length']]
-plots.spectra(orbit, spec, OUT/'figures')
+
 '''),
 ('md', COHERENCE_TEXT),
 ('code', NAVIGATION_COHERENCE),
@@ -422,6 +433,17 @@ Compare unsmoothed fits on the same training epochs by nominal BIC. The criterio
 
 ## 4. Estimate — fit gains by prediction error
 
+Following Lecture 3, identify the class, criterion, and solver before reading the fit results.
+
+| Model class | Criterion | Solver |
+| --- | --- | --- |
+| Phase-indexed six-state STM and three global coefficients | Sum of squared standardized one-step innovations | Bounded least squares |
+| Same STM with gains interpolated between phase knots | Same data loss, with an optional cyclic smoothness penalty | Bounded linear least squares |
+
+For Lecture 4, write the standardized innovation stack as $e(g)=e(g_0)+J(g-g_0)$. With the covariance schedule fixed, the predictor is affine in the gain coefficients even though the simulator propagates nonlinear dynamics. Inspect the singular values of $J$ to see which parameter combinations the training data constrain.
+
+For Lecture 5, the Gaussian working model with a common fixed covariance schedule gives a negative log-likelihood equal to half the standardized squared error plus terms independent of the gains. The smoothness penalty is an added modeling choice for the periodic fit. The held-out density and ACF comparison below checks distribution shape and serial dependence separately.
+
 Estimate each gain law from the eight training trajectories by minimizing one-step angular innovations standardized by their joint predicted covariance. This is a weighted prediction-error fit using measured angles and commanded burns. Evaluate unsmoothed candidates for selection, and retain the smoothed six-window fit as the periodic comparison for the final test and annual trial.
 '''),
 ('code', '''
@@ -435,6 +457,7 @@ table(['Phase [deg]','X gain','Y gain','Z gain'],
       [(f'{phase:.0f}',*(f'{value:.4f}' for value in local))
        for phase,local in zip(fit['knot_phase_deg'],fit['knot_gains'])])
 print('Global gains:',global_fit['gains'])
+evidence.gain_sensitivities(global_fit, fit, OUT/'figures')
 
 def save_fit(name, result):
     values={k:v.tolist() if isinstance(v,np.ndarray) else v for k,v in result.items()}
@@ -511,9 +534,7 @@ for r in angle_rows:
     display(Markdown(f"**{name} {angle} ({'declination' if angle == 'delta' else 'right ascension'}).** "
                      + readings[r['reading']] + flags))
 evidence.measurement_moments(orbit, offsets, 'test', OUT/'figures')
-course.ensemble_moments(orbit, offsets, 'test', OUT/'figures')
 course.sky_plane_comparison(orbit, offsets, 'test', OUT/'figures')
-course.angle_segments(orbit, offsets, angle_rows, test.seeds, 'test', OUT/'figures')
 (OUT/'measured_angle_stationarity.json').write_text(json.dumps(angle_rows,indent=2)+'\\n')
 '''),
 ('md', r'''
@@ -554,7 +575,7 @@ An **innovation** is a measured angle minus its one-step prediction. For this ch
 reports={label:ld.residual_report(updated['standardized'],test.u,orbit.settings['residual_lags'])
          for label,(updated,_) in predictions.items()}
 residual=reports['Periodic gains']
-course.residual_checks(reports, 'heldout', alpha, OUT/'figures')
+evidence.residual_example(reports['Global gains'], OUT/'figures')
 diagnostic_rows = []
 for label, q in reports.items():
     adjusted = q['ljung_box_holm_p']
@@ -593,6 +614,15 @@ table(['Raw innovation','Test seed','Consecutive samples','ADF p','KPSS p*','Rea
 (OUT/'innovation_stationarity.json').write_text(json.dumps(innovation_rows,indent=2)+'\\n')
 np.savez_compressed(OUT/'residual_checks.npz',**{k:v for k,v in residual.items() if isinstance(v,np.ndarray)})
 (OUT/'optical_residual_summary.json').write_text(json.dumps({k:v for k,v in residual.items() if not isinstance(v,np.ndarray)},indent=2)+'\\n')
+'''),
+('md', r'''
+### Check the Gaussian working model
+
+Use a common standard-normal reference for the known sensor noise and the covariance-standardized held-out innovations. The histogram asks whether the spread and shape match the assumed distribution. The ACF asks whether errors remain related across lags. In this coordinate, the recovered noise has a standardized SD of 0.97 and the innovation has an SD of 1.17, so the fitted predictor leaves more scatter than its predicted covariance suggests. One innovation lag exceeds the pointwise band. The model-wide Ljung–Box tests above use a different decision rule and give zero rejections after Holm adjustment.
+'''),
+('code', '''
+evidence.noise_likelihood_check(orbit, test, predictions['Global gains'][0]['standardized'],
+                                orbit.settings['residual_lags'], OUT/'figures')
 '''),
 ('md', r'''
 ## 6. Use the model — one-year station-keeping
@@ -647,6 +677,19 @@ display(Markdown('The paired comparison uses one starting departure and one obse
 **Validation.** On independent tests, both gains give about 0.37 km updated position RMSE. The command–innovation screens give $p=0.715$ and $0.620$ for global and periodic gains, with 0 of 24 adjusted Ljung–Box rejections for either fit. These checks support one-step prediction over the observed lags and visibility intervals. Free-propagation errors and annual corridor performance come from separate checks.
 
 **Use and loop-back.** In the paired example, global gains stay within the sampled corridor for the year and command 6.47 m/s. The periodic-gain case exits the velocity corridor near day 91.8 and commands 6.61 m/s over the simulated year. Use the global fit as the baseline for this application. The periodic case sends the control comparison back to validation over additional starting departures and noise realizations. A detectable burn–innovation pattern would send identification back to the gain law or excitation design. Detectable serial structure would send it back to the disturbance or measurement model.
+'''),
+('md', r'''
+## Supporting channel figures
+
+The full channel plots give the context for the worked examples and use the same visibility and spectral conventions.
+'''),
+('code', '''
+course.ensemble_moments(orbit, offsets, 'test', OUT/'figures')
+course.angle_segments(orbit, offsets, angle_rows, test.seeds, 'test', OUT/'figures')
+plots.spectra(orbit, spec, OUT/'figures')
+course.navigation_frf(spec, threshold, OUT/'figures')
+course.measured_frf(angle_spectra[short], short, fs, threshold, OUT/'figures')
+course.residual_checks(reports, 'heldout', alpha, OUT/'figures')
 ''')]
 
 

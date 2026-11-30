@@ -7,8 +7,32 @@ from .lso_diagnostics import pooled_acf
 from .lso_report_plots import BLUE, GREEN, RED, finish
 from .lso_stationkeeping import measured_angle_offsets
 from .measurements import ARCSEC, predict, wrap
+from scipy.stats import norm
 
 LSO1_DECLINATION = 1
+
+
+@plt.rc_context(FIGURE_STYLE)
+def open_loop_diagram(orbit, out):
+    """Lecture 2 signal paths for the identification experiment."""
+    fig, ax = plt.subplots(figsize=(9.2, 2.3))
+    ax.set(xlim=(0, 1), ylim=(0, 1))
+    ax.axis('off')
+    boxes = [(.115, 'Commanded burn\n$u_k$'), (.35, 'Actuator gains +\nnonlinear orbit'),
+             (.60, 'LSO sightline\ngeometry'), (.875, 'Visibility mask +\nmeasured angles')]
+    for x, label in boxes:
+        ax.text(x, .38, label, ha='center', va='center',
+                bbox=dict(boxstyle='round,pad=.4', fc='#edf1ff', ec=BLUE))
+    for left, right in ((.19, .26), (.44, .52), (.69, .74), (.77, .79)):
+        ax.annotate('', xy=(right, .38), xytext=(left, .38), arrowprops={'arrowstyle': '->'})
+    ax.text(.755, .38, '+', ha='center', va='center')
+    ax.annotate('Additive sensor noise', xy=(.755, .49), xytext=(.755, .83),
+                ha='center', va='center', color=RED,
+                arrowprops={'arrowstyle': '->', 'color': RED})
+    finish(fig, out, 'open_loop_identification_paths',
+           'Trace the input, system, disturbance and output of the open-loop identification experiment.',
+           f'Physics supplies the orbit and geometry. The fit estimates burn gains from visible angles. '
+           f'The simulator adds independent noise with {orbit.sigma_angle/ARCSEC:g} arcsec SD after evaluating the sightline.')
 
 
 def _angle_difference(a, b):
@@ -17,20 +41,30 @@ def _angle_difference(a, b):
     return delta / ARCSEC
 
 
+def ideal_angles_at_truth(orbit, record):
+    """Noiseless measurements with the original observation mask."""
+    ideal = np.full_like(record.angles, np.nan)
+    for arc, truth in enumerate(record.truth):
+        for k, departure in enumerate(truth):
+            t = k*orbit.dt
+            state = orbit.state(departure, t)
+            for site in np.flatnonzero(record.visible[arc, k]):
+                ideal[arc, k, site] = predict(t, state, orbit.sites[site])
+    return ideal
+
+
 def matched_angle_records(orbit, record):
     """Evaluate noiseless and no-burn trajectories at the observed epochs."""
     times = np.arange(record.truth.shape[1])*orbit.dt
     nominal = np.array([orbit.observation_terms(k)[0] for k in range(len(times))])
-    ideal = np.full_like(record.angles, np.nan)
+    ideal = ideal_angles_at_truth(orbit, record)
     coast = np.full_like(ideal, np.nan)
     zero = np.zeros(3)
     for arc, truth in enumerate(record.truth):
         coast_state = orbit.state(truth[0], times[0])
         for k, t in enumerate(times):
-            actual_state = orbit.state(truth[k], t)
             for site in np.flatnonzero(record.visible[arc, k]):
                 sensor = orbit.sites[site]
-                ideal[arc, k, site] = predict(t, actual_state, sensor)
                 coast[arc, k, site] = predict(t, coast_state, sensor)
             if k < len(times)-1:
                 coast_state, _, _ = orbit.step(coast_state, k, zero)
@@ -99,6 +133,10 @@ def matched_impulses(orbit, out):
         ax.set(title=f'{label}\n{360*k/orbit.n:.1f}° phase · {radius[k]:,.0f} km',
                xlabel='Hours since burn')
         ends.append(exact_x[-1])
+        ax.scatter(time[-1], exact_x[-1], color=GREEN, s=14, zorder=3)
+        ax.annotate(f'{exact_x[-1]:.1f} m', (time[-1], exact_x[-1]),
+                    xytext=(-5, -12), textcoords='offset points',
+                    ha='right', va='top', color=GREEN)
     axes[0].set_ylabel('Burn-induced x displacement [m]')
     axes[0].legend(frameon=False, fontsize=8)
     finish(fig, out, 'matched_impulses',
@@ -126,6 +164,8 @@ def sensor_noise_acf(records, sigma, lags, out):
             band = np.divide(1.96, np.sqrt(count[:, c]), out=np.full(lags, np.nan),
                              where=count[:, c] > 0)
             ax.fill_between(lag, -band, band, color='.9', zorder=0)
+        ax.text(.96, .90, f'Lag 1 = {lag_one[-1]:.2f}', transform=ax.transAxes,
+                ha='right', va='top', color=color)
     axes[0].set_ylabel('Autocorrelation')
     observed = np.nanstd(noise[..., c], ddof=1)
     finish(fig, out, 'sensor_noise_acf',
@@ -146,7 +186,7 @@ def burn_explanation(orbit, commands, records, length, threshold, out):
         return
     assert all(q['segments'] == measured['segments'] for q in spectra.values())
     f = measured['f'][1:]*86400
-    fig, (psd, coherence) = plt.subplots(1, 2, figsize=(10, 3.5), sharex=True)
+    fig, (psd, coherence) = plt.subplots(2, 1, figsize=(8.4, 5.3), sharex=True)
     for (label, q), color in zip(spectra.items(), (BLUE, GREEN, RED, '.55')):
         psd.semilogy(f, q['syy'][1:, 0]/86400, '.-', color=color, label=label)
     for label, q, color in (('Measured', measured, BLUE), ('Burn contribution', burn, GREEN)):
@@ -155,8 +195,9 @@ def burn_explanation(orbit, commands, records, length, threshold, out):
     coherence.set(ylabel='Multiple coherence', ylim=(0, 1.04))
     psd.set_ylabel('Welch PSD [arcsec²/(cycle/day)]')
     for ax in (psd, coherence):
+        ax.axvline(f[0], color='.6', ls=':', lw=.9)
         ax.legend(frameon=False, fontsize=8)
-        ax.set_xlabel('Frequency [cycles/day]')
+    coherence.set_xlabel('Frequency [cycles/day]')
     fig.suptitle(f'LSO 1 declination · {length}-sample Hann windows · {measured["segments"]} averages')
     peak_measured = np.nanmax(measured['multiple_coherence'][1:, 0])
     peak_burn = np.nanmax(burn['multiple_coherence'][1:, 0])
@@ -168,3 +209,87 @@ def burn_explanation(orbit, commands, records, length, threshold, out):
            'in arcsec²/(cycle/day). Peak multiple coherence is '
            f'{peak_measured:.2f} for measured angles and {peak_burn:.2f} for the isolated burn contribution. '
            'The component PSDs need not add because they can have nonzero cross-spectra.')
+
+
+@plt.rc_context(FIGURE_STYLE)
+def noise_likelihood_check(orbit, record, standardized, lags, out):
+    """Check the Gaussian working model and the lag structure on held-out data."""
+    site = LSO1_DECLINATION//2
+    delta = (record.angles[..., site, 1] - ideal_angles_at_truth(orbit, record)[..., site, 1])
+    noise = delta/orbit.sigma_angle
+    innovation = standardized[..., LSO1_DECLINATION]
+    series = (noise, innovation)
+    extent = np.ceil(max(np.nanmax(abs(x)) for x in series))
+    bins = np.linspace(-extent, extent, 25)
+    x = np.linspace(-extent, extent, 301)
+    fig, axes = plt.subplots(2, 2, figsize=(9, 5.5), sharex='row', sharey='row')
+    for (hist, corr), sample, title, color in zip(
+            axes.T, series, ('Recovered sensor noise', 'Global-model innovation'), (GREEN, BLUE)):
+        observed = sample[np.isfinite(sample)]
+        hist.hist(observed, bins=bins, density=True, color=color, alpha=.30)
+        hist.plot(x, norm.pdf(x), color='.35', lw=1.2, label='Standard normal')
+        hist.axvline(0, color='.6', lw=.7)
+        hist.set(title=title, xlabel='Standardized value')
+        hist.text(.96, .93, f'Mean {observed.mean():.2f}\nSD {observed.std(ddof=1):.2f}',
+                  transform=hist.transAxes, ha='right', va='top')
+        acf, count = pooled_acf(sample[..., None], lags)
+        lag = np.arange(1, lags+1)
+        band = np.divide(1.96, np.sqrt(count[:, 0]), out=np.full(lags, np.nan),
+                         where=count[:, 0] > 0)
+        corr.fill_between(lag, -band, band, color='.9')
+        corr.vlines(lag, 0, acf[:, 0], color=color)
+        corr.plot(lag, acf[:, 0], '.', color=color)
+        corr.axhline(0, color='.6', lw=.8)
+        corr.set_xlabel('Lag [samples]')
+    axes[0, 0].set_ylabel('Density')
+    axes[1, 0].set_ylabel('ACF')
+    axes[0, 0].legend(frameon=False, fontsize=8, loc='upper left')
+    finish(fig, out, 'heldout_noise_likelihood',
+           'Use identical histogram bins and a standard normal reference. The bottom panels check serial dependence separately.',
+           'The left panel uses the known LSO 1 declination noise divided by the injected standard deviation. The right panel uses the corresponding Cholesky-standardized predictor coordinate, which can mix visible angle residuals. A spread different from one indicates a covariance calibration discrepancy in this sample.')
+
+
+@plt.rc_context(FIGURE_STYLE)
+def gain_sensitivities(global_fit, periodic_fit, out):
+    """Display singular values of the data-only standardized innovation Jacobian."""
+    fig, axes = plt.subplots(1, 2, figsize=(8.5, 3.3), sharey=True)
+    for ax, fit, title, color in zip(axes, (global_fit, periodic_fit),
+                                     ('Global gains', 'Periodic gain knots'), (BLUE, GREEN)):
+        values = fit['jacobian_singular_values']
+        ax.semilogy(np.arange(1, len(values)+1), values, 'o-', ms=4, color=color)
+        ratio = values[0]/values[-1] if values[-1] else np.inf
+        ax.set(title=f'{title} · condition ratio {ratio:.2g}', xlabel='Singular direction')
+    axes[0].set_ylabel('Innovation sensitivity')
+    finish(fig, out, 'gain_sensitivities',
+           'Compare the directions constrained by the training innovations in each gain parameterization.',
+           'Smaller singular values indicate gain combinations that change the residuals less. The periodic sensitivity uses the data matrix before adding the smoothing penalty.')
+
+
+@plt.rc_context(FIGURE_STYLE)
+def residual_example(report, out):
+    """Focus the two residual tests on the same prespecified predictor coordinate."""
+    c = LSO1_DECLINATION
+    lags = report['lags']
+    lag = np.arange(1, lags+1)
+    delay = np.arange(1, lags+2)
+    fig, (a, b) = plt.subplots(1, 2, figsize=(9, 3.5), sharey=True)
+    pairs = report['acf_pairs'][:, c]
+    band = np.divide(1.96, np.sqrt(pairs), out=np.full(lags, np.nan), where=pairs > 0)
+    acf = report['acf'][:, c]
+    a.fill_between(lag, -band, band, color='.9')
+    a.vlines(lag, 0, acf, color=BLUE)
+    a.plot(lag, acf, '.', color=BLUE)
+    for j, (axis, color) in enumerate(zip('XYZ', (BLUE, GREEN, RED))):
+        x = delay+.16*(j-1)
+        values = report['ccf'][:, c, j]
+        b.vlines(x, 0, values, color=color)
+        b.plot(x, values, '.', color=color, label=axis)
+    for ax in (a, b):
+        ax.axhline(0, color='.6', lw=.8)
+    a.set(title='H · Innovation ACF', xlabel='Innovation lag [samples]', ylabel='Correlation')
+    b.set(title='G · Past burn–innovation CCF', xlabel='Command-to-innovation delay [samples]')
+    b.legend(title='Burn axis', frameon=False, ncol=3, fontsize=8)
+    fig.suptitle('Global gains · held-out predictor coordinate 2')
+    finish(fig, out, 'heldout_residual_example',
+           'Read the noise-path and burn-path residual checks on the same correlation scale.',
+           'The gray band is the ACF pointwise white-noise reference. The table gives the model-wide tests across all eligible coordinates and lags.')
