@@ -3,6 +3,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 from scipy import signal
 
+from .lso_diagnostics import correlation_bounds
 from .lso_report_plots import BLUE, GREEN, RED, finish
 from .stationkeeping_diagnostics import segment_stats, welch_bundle
 
@@ -325,15 +326,14 @@ def residual_checks(reports, split, alpha, out):
                              sharex=True, sharey=True, squeeze=False)
     results = []
     for j, (name, report) in enumerate(reports.items()):
+        acf_bounds, _ = correlation_bounds(report, alpha)
         rejects = np.count_nonzero(report['ljung_box_holm_p'] < alpha)
         eligible = report['eligible_whiteness_tests']
         axes[0, j].set_title(f'{name} · Ljung–Box {rejects}/{eligible} rejected')
         lag = np.arange(1, report['lags']+1)
         for c, ax in enumerate(axes[:, j]):
             acf = report['acf'][:, c]
-            count = report['acf_pairs'][:, c]
-            band = np.divide(1.96, np.sqrt(count), out=np.full(len(lag), np.nan),
-                             where=np.isfinite(acf))
+            band = acf_bounds[:, c]
             ax.fill_between(lag, -band, band, color='grey', alpha=.17)
             ax.vlines(lag, 0, acf, color=BLUE, lw=1.4)
             ax.axhline(0, color='grey', lw=.7)
@@ -349,10 +349,13 @@ def residual_checks(reports, split, alpha, out):
     fig, axes = plt.subplots(channels, len(reports), figsize=(8.5, 8),
                              sharex=True, sharey=True, squeeze=False)
     for j, (name, report) in enumerate(reports.items()):
+        _, ccf_bounds = correlation_bounds(report, alpha)
         p = report['ccf_global_p']
         axes[0, j].set_title(f'{name} · CCF screen p = ' + ('—' if p is None else f'{p:.3g}'))
         delay = np.arange(1, report['lags']+2)
         for c, ax in enumerate(axes[:, j]):
+            band = ccf_bounds[:, c, 0]
+            ax.fill_between(delay, -band, band, color='grey', alpha=.17)
             for k, color in enumerate(COLORS):
                 shift = delay + .16*(k-1)
                 values = report['ccf'][:, c, k]
@@ -366,4 +369,4 @@ def residual_checks(reports, split, alpha, out):
     fig.suptitle('G · Past burn–innovation cross-correlation')
     finish(fig, out, f'{split}_command_innovation_ccf',
            'Check G by plotting each commanded axis against the standardized innovations at its actual delay.',
-           'The first lag pairs u[k] with ε[k+1]. The accompanying maximum-correlation test uses randomized commands and accounts for the full set of plotted correlations.')
+           'Compare stems with the simultaneous limit from the maximum CCF screen. The first delay pairs u[k] with ε[k+1].')

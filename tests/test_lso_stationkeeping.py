@@ -3,7 +3,7 @@ import numpy as np
 import pytest
 from halo_tracking import lso_stationkeeping as lso
 from halo_tracking.stationkeeping import load_settings
-from halo_tracking.lso_diagnostics import ANGULAR_STATIONARITY_MIN_SAMPLES, longest_run, residual_report
+from halo_tracking.lso_diagnostics import ANGULAR_STATIONARITY_MIN_SAMPLES, correlation_bounds, longest_run, residual_report
 
 
 @pytest.fixture(scope='module')
@@ -173,3 +173,17 @@ def test_extended_navigation_accounts_for_burn_uncertainty(orbit, monkeypatch):
     np.testing.assert_allclose(predicted, repeated)
     assert np.trace(uncertain) > np.trace(known)
     assert np.linalg.eigvalsh(uncertain - known).min() >= -1e-12
+
+
+def test_ccf_simultaneous_limit_matches_monte_carlo_decision():
+    rng = np.random.default_rng(21)
+    commands = rng.normal(size=(3, 96, 3))
+    for effect in (0., 3.):
+        innovation = rng.normal(size=(3, 97, 1))
+        innovation[:, 1:, 0] += effect*commands[:, :, 0]
+        innovation[:, 17:25, :] = np.nan
+        report = residual_report(innovation, commands, lags=4)
+        _, ccf_limit = correlation_bounds(report, alpha=.05)
+        crossing = np.any(abs(report['ccf']) > ccf_limit)
+        assert crossing == (report['ccf_global_p'] < .05)
+    assert crossing

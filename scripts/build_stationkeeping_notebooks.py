@@ -35,6 +35,35 @@ plt.rcParams.update(course.FIGURE_STYLE)
 def table(headers,rows):
     display(Markdown('| '+' | '.join(headers)+' |\\n| '+' | '.join(['---']*len(headers))+' |\\n'+
                      '\\n'.join('| '+' | '.join(map(str,row))+' |' for row in rows)))
+
+def p_value(value):
+    return '—' if value is None else f'{value:.3g}'
+
+def residual_decision(report, alpha):
+    acf_limit, ccf_limit = ld.correlation_bounds(report, alpha)
+    p = report['ccf_global_p']
+    ccf_count = int(np.count_nonzero(abs(report['ccf']) > ccf_limit))
+    acf_count = int(np.count_nonzero(abs(report['acf']) > acf_limit))
+    adjusted = report['ljung_box_holm_p']
+    eligible = report['eligible_whiteness_tests']
+    rejected = int(np.count_nonzero(adjusted < alpha))
+    g = ('Insufficient supported pairs' if p is None else
+         'Detectable burn–innovation correlation' if p < alpha else
+         'No detectable burn–innovation correlation')
+    h = ('Insufficient contiguous runs' if not eligible else
+         'Detectable serial dependence' if rejected else 'No detectable serial dependence')
+    return dict(g_p=p, ccf_crossings=ccf_count, acf_crossings=acf_count, rejects=rejected,
+                eligible=eligible, g=g, h=h, max_command_lag_samples=report['lags']+1)
+
+def residual_table(reports, alpha):
+    rows = {model: residual_decision(report, alpha) for model, report in reports.items()}
+    table(['Model', 'G: CCF crossings', 'G: screen p', 'H: pointwise ACF crossings',
+           'H: adjusted Ljung–Box rejections'],
+          [(model, d['ccf_crossings'], p_value(d['g_p']), d['acf_crossings'],
+            f"{d['rejects']}/{d['eligible']}") for model, d in rows.items()])
+    for model, d in rows.items():
+        display(Markdown(f"**{model}.** G: {d['g'].lower()}. H: {d['h'].lower()}."))
+    return rows
 '''
 
 
@@ -124,28 +153,15 @@ ADF tests a unit-root null and KPSS tests a level-stationarity null. At 5%, reje
 offsets = sk.measured_angle_offsets(orbit, training)
 angle_checks = ld.stationarity_rows(offsets)
 course.stationarity_example(orbit, offsets, angle_checks, training.seeds, 'training', OUT/'figures')
-def p_value(value):
-    return '—' if value is None else f'{value:.3g}'
 table(['Measured offset','Training seed','Consecutive samples','ADF p','KPSS p*',
        'Mean flags / 4','Variance flags / 4','Joint reading'],
       [(r['channel'],training.seeds[r['arc']],r['contiguous_samples'],p_value(r['adf_p']),
         p_value(r['kpss_p']),r.get('mean_flags','—'),r.get('variance_flags','—'),r['reading'])
        for r in angle_checks])
 print('* KPSS reports table bounds for extreme p-values. Segment flags use the approximate 95% bands.')
-readings = {
-    'supports level stationarity': 'The unit-root test rejects and the level-stationarity test retains its null. This run supports a constant level.',
-    'conflicting tests': 'Both tests reject. A constant level is questionable even though ADF rejects a unit root.',
-    'evidence against level stationarity': 'KPSS rejects a constant level and ADF cannot rule out a unit root. Treat a constant mean over this run as unsupported.',
-    'inconclusive / low power': 'Neither test rejects. This run gives too little evidence to decide whether a constant level is reasonable.',
-    'insufficient contiguous observations': 'Visibility leaves too few consecutive measurements for the tests.',
-}
-for r in angle_checks:
-    name, angle=r['channel'].rsplit(' ',1)
-    label='declination' if angle=='delta' else 'right ascension'
-    reading=readings[r['reading']]
-    if r.get('mean_flags',0) or r.get('variance_flags',0):
-        reading+=f" The segment check flags {r['mean_flags']} means and {r['variance_flags']} variances out of four."
-    display(Markdown(f'**{name} {label}.** {reading}'))
+display(Markdown('**Read the worked example.** The LSO 1 declination record changes level and spread. '
+                 'KPSS rejects a constant level for this training run. The other channels have '
+                 'different outcomes, so the table gives a separate reading for each visible run.'))
 evidence.measurement_moments(orbit, offsets, 'training', OUT/'figures')
 course.sky_plane_comparison(orbit, offsets, 'training', OUT/'figures')
 (OUT/'training_angle_stationarity.json').write_text(json.dumps(angle_checks,indent=2)+'\\n')
@@ -248,33 +264,13 @@ Use the physics-based STM with unit actuator gains on independent **validation**
 - **$G$:** Compare past commands and innovations at their actual lags. Detectable correlation indicates that the predictor leaves some burn-related signal in the errors.
 - **$H$:** Use Ljung–Box on the longest eligible contiguous runs and adjust the whiteness tests together with Holm's method. Detectable serial dependence means that the predictor leaves some time structure, which can reflect dynamics, measurement geometry or the noise model.
 
-We keep visibility gaps and trajectory boundaries. The maximum-correlation screen redraws open-loop commands while holding the observed mask and innovations fixed. These diagnostics set a baseline for the fitted-model checks in Notebook 02.
+We keep visibility gaps and trajectory boundaries. The maximum-correlation screen redraws open-loop commands while holding the observed mask and innovations fixed. Read the table at α = 0.05. A G crossing means a CCF stem exceeds the simultaneous limit. For H, the pointwise ACF crossing count is descriptive and the Holm-adjusted Ljung–Box rejections determine the test decision. This is a benchmark on the validation set before Notebook 02 fits gains and uses the independent test set.
 '''),
 ('code', '''
 validation=data['validation']
 baseline=sk.predict(orbit,validation,np.ones(3))
 baseline_report=ld.residual_report(baseline['standardized'],validation.u,s['residual_lags'])
-course.residual_checks({'Unit-gain baseline': baseline_report}, 'validation',
-                       s['alpha'], OUT/'figures')
-baseline_p=baseline_report['ccf_global_p']
-baseline_n=baseline_report['eligible_whiteness_tests']
-baseline_rejects=int(np.count_nonzero(baseline_report['ljung_box_holm_p'] < s['alpha']))
-table(['Path','Validation check','Unit-gain baseline'],
-      [('G','Burn–innovation screen p',p_value(baseline_p)),
-       ('H','Adjusted Ljung–Box rejections',f'{baseline_rejects}/{baseline_n}')])
-if baseline_p is None:
-    g_reading='Visibility leaves too few usable input–innovation pairs.'
-elif baseline_p < s['alpha']:
-    g_reading='Past commands still correlate with prediction errors. The baseline misses some burn-related response.'
-else:
-    g_reading='Past commands show no detectable association with the prediction errors at the tested lags.'
-if not baseline_n:
-    h_reading='No runs are long enough for the whiteness test.'
-elif baseline_rejects:
-    h_reading='Some eligible innovations retain serial dependence after adjustment.'
-else:
-    h_reading='The eligible innovation runs show no detectable serial dependence after adjustment.'
-display(Markdown(f'**G.** {g_reading} **H.** {h_reading}'))
+residual_table({'Unit-gain baseline': baseline_report}, s['alpha'])
 '''),
 ('md', r'''
 ## 6. Use the model — assess uncontrolled departure
@@ -334,7 +330,7 @@ Three simulated **lunar surface observatories (LSOs)** track a spacecraft in a n
 
 ## 1. Experiment — excitation, sensors, and sampling
 
-Use eight open-loop training trajectories, four validation trajectories, and four final test trajectories. Commands excite the three burn axes independently. The sensors return right ascension and declination only while each site is visible. Use the training spectra to judge excitation and frequency resolution before choosing the predictor. Reserve the validation set for model selection and the final test set for the checks in Stage 5.
+Use eight open-loop training trajectories, four validation trajectories, and four final test trajectories. Commands excite the three burn axes independently. The sensors return right ascension and declination only while each site is visible. Notebook 01 establishes nonstationary angle statistics, weak pooled coherence, and a phase-dependent impulse response. Here we estimate burn gains on the training arcs, use validation to compare orders, and reserve the test arcs for the final prediction and residual checks.
 '''),
 ('code', SETUP+'''
 orbit,data=sk.restore_study(ROOT,OUT/'data')
@@ -345,32 +341,6 @@ table(['Split','Independent trajectories','Seed range'],
 print(f'Measurement cadence: {orbit.dt_s/3600:.2f} hours. Independent sensor noise: '
       f'{orbit.cfg["measurement"]["angle_sigma_arcsec"]:g} arcsec per angle.')
 '''),
-('md', r'''
-### Nonparametric check of the training experiment
-
-The Welch estimate below uses the known training commands and the reconstructed position from the baseline LSO filter. It checks how much frequency resolution and command-to-estimate coherence the record provides. The estimated FRF includes the filter and samples from different orbital phases. The structure stage uses the physical phase-dependent command-to-angle map. The validation stage tests the fitted predictor with independent measured angles.
-'''),
-('code', '''
-training = data['training']
-spectra = {}
-for L in sorted({orbit.settings['welch_length'], orbit.n}):
-    spectra[L] = sd.welch_bundle(training.u, training.y[:,:-1], 1/orbit.dt_s, L)
-table(['Window samples','Resolution [cycles/day]','Windows','Supported nonzero bins',
-       'X/Y/Z bins meeting coherence screen'],
-      [(L, f'{86400/(orbit.dt_s*L):.3g}', q['segments'],
-        f"{np.sum(q['supported'][1:])}/{len(q['supported'])-1}",
-        ' / '.join(str(np.count_nonzero(q['coherence'][1:,c,c][q['supported'][1:]]
-                       >= orbit.settings['coherence_threshold'])) for c in range(3)))
-       for L,q in spectra.items()])
-print(f"The pairwise coherence screen is {orbit.settings['coherence_threshold']:.2f}. "
-      "Short windows yield more averages. Full-orbit windows resolve one cycle per orbit.")
-spec = spectra[orbit.settings['welch_length']]
-
-'''),
-('md', COHERENCE_TEXT),
-('code', NAVIGATION_COHERENCE),
-('md', MEASURED_WELCH_TEXT),
-('code', MEASURED_WELCH),
 ('md', r'''
 ## 2. Structure — burn and noise paths
 
@@ -384,45 +354,6 @@ z_{j,k}-\bar z_{j,k}\approx C_{j,k}e_k+v_{j,k}.
 $$
 
 $A_k$ is the state-transition matrix (STM) that propagates a small departure for one sample. $B_k$ maps the burn through that step. $C_{j,k}$ is the local slope of the sightline angles with respect to the departure. The filter uses only its visible rows. The nonlinear simulation supplies the spacecraft truth for scoring and generating synthetic observations. The fit uses the measured angles and commands. A grey box is appropriate because the orbit and sensor geometry give $A_k$, $B_k$ and $C_{j,k}$ directly, leaving the actuator gains to be estimated from data.
-'''),
-('md', r'''
-### Check the phase-dependent impulse response
-
-$G$ is a **phase-dependent** command-to-angle map. For a burn at epoch $k$, the first-sample map is $C_{k+1}B_k\operatorname{diag}(g_k)$. At later samples, the intervening STMs propagate that same departure before the observation map acts. The table compares the ideal responses at several equally spaced burn phases. An LSO supplies those angles to the filter only when visible.
-
-The eigenvalues of the product of STMs over one complete orbit are **Floquet multipliers**. They describe the modes that grow, decay, or oscillate from orbit to orbit. Both gain fits share these open-loop modes because the fitted gains appear in $B_k\operatorname{diag}(g_k)$, while the homogeneous dynamics depend on $A_k$. A single set of LTI transfer-function poles and zeros would require time-invariant channels. A lifted periodic input–output zero analysis would also require specifying a repeating measurement schedule and the input/output channels, so this study reports the physical modes and the phase-dependent response directly.
-'''),
-('code', '''
-from halo_tracking.measurements import ARCSEC
-
-horizon = orbit.settings['horizon_steps']
-burn_phases = np.arange(4) * orbit.n // 4
-response_rows = []
-for k in burn_phases:
-    response = orbit.B[k] * 1e-3  # unit test input of 1 mm/s on each axis
-    _, c_next = orbit.observation_terms(k + 1)
-    first = np.linalg.norm(c_next @ response) / ARCSEC
-    for j in range(1, horizon):
-        response = orbit.A[(k+j) % orbit.n] @ response
-    _, c_end = orbit.observation_terms(k + horizon)
-    last = np.linalg.norm(c_end @ response) / ARCSEC
-    response_rows.append((360*k/orbit.n, first, last))
-table(['Burn phase [deg]','First sample [arcsec]',f'Sample +{horizon} [arcsec]'],
-      [(f'{p:.0f}',f'{a:.3f}',f'{b:.3f}') for p,a,b in response_rows])
-display(Markdown('Each value combines the ideal six-angle responses to three separate 1 mm/s '
-                 'axis burns using unit actuator gains. The change across rows shows that '
-                 'the same commanded burn can yield different angles at different orbit phases.'))
-monodromy = np.eye(6)
-for transition in orbit.A:
-    monodromy = transition @ monodromy
-modes = sorted(np.linalg.eigvals(monodromy),key=abs,reverse=True)
-table(['Mode','Multiplier','Magnitude','Phase [deg/orbit]'],
-      [(i,f'{m:.5g}',f'{abs(m):.5g}',f'{np.angle(m,deg=True):.3g}')
-       for i,m in enumerate(modes,1)])
-display(Markdown(f'**Open-loop stability.** The dominant mode grows by about {abs(modes[0]):.3g}× '
-                 'per orbit in the local model. This growth motivates corrective burns.'))
-(OUT/'phase_response.json').write_text(json.dumps(dict(
-    response=response_rows, multipliers=[[m.real,m.imag] for m in modes]),indent=2)+'\\n')
 '''),
 ('md', r'''
 ## 3. Orders — compare the gain parameterizations
@@ -494,48 +425,7 @@ display(Markdown(f"**Model selection.** The lowest nominal BIC is **{best['model
 ('md', r'''
 ## 5. Validate — independent test trajectories
 
-Freeze the fitted candidates before inspecting the final test set. Describe the test angle records first, then check one-step prediction, free simulation, and the two residual conditions. Both fitted gain laws see the same test trajectories.
-'''),
-('md', r'''
-### Characterize the independent test records
-
-First subtract the angle predicted on the reference orbit. This accounts for the nominal sightline motion and leaves the **measured angle offset**, which still contains spacecraft departure and sensor noise. We use the longest uninterrupted test run for each angle and print its trajectory seed and length. We also compare means and variances across four subsegments with correlation-aware bands, as in Studio 6. A flag counts a subsegment outside the approximate 95% band around the segment average. The ensemble plots show $\mu[t]$, $\sigma[t]$ and paired-angle covariance at each epoch across test trajectories. The segment autocovariance, ACF and inter-angle CCF show the lag structure across four parts of a contiguous run.
-
-At the 5% level, **ADF** tests a unit-root null and **KPSS** tests a constant-level stationarity null. ADF rejection plus KPSS non-rejection supports level stationarity for that run. If both reject, some behavior departs from the simple level-stationary model even though ADF rejects a unit root. The tests describe these observed records. The phase dependence of the spacecraft dynamics is a separate question.
-'''),
-('code', '''
-test = data['test']
-offsets = sk.measured_angle_offsets(orbit, test)
-angle_rows = ld.stationarity_rows(offsets)
-course.stationarity_example(orbit, offsets, angle_rows, test.seeds, 'test', OUT/'figures')
-
-def test_p(value):
-    return '—' if value is None else f'{value:.3g}'
-
-table(['Measured offset','Test seed','Consecutive samples','ADF p','KPSS p*',
-       'Mean flags / 4','Variance flags / 4','Reading'],
-      [(r['channel'],test.seeds[r['arc']],r['contiguous_samples'],
-        test_p(r['adf_p']),test_p(r['kpss_p']),r.get('mean_flags','—'),
-        r.get('variance_flags','—'),r['reading']) for r in angle_rows])
-print('* KPSS reports table bounds when the p-value falls outside its tabulation.')
-readings = {
-    'supports level stationarity': 'The run supports a constant level by ADF and KPSS. Check the segment flags for changes these two tests may miss.',
-    'conflicting tests': 'ADF rejects a unit root and KPSS rejects level stationarity. A model with a constant mean over this run is questionable.',
-    'evidence against level stationarity': 'KPSS rejects a constant level and ADF cannot rule out a unit root. Treat a constant level over this run as unsupported.',
-    'inconclusive / low power': 'Neither test rejects. The run gives too little evidence to decide whether a constant level is reasonable.',
-    'insufficient contiguous observations': 'Visibility leaves too few consecutive angles for these tests.'
-}
-for r in angle_rows:
-    name, angle = r['channel'].rsplit(' ',1)
-    flags = ''
-    if r.get('mean_flags', 0) or r.get('variance_flags', 0):
-        flags = (f" The segment check flags {r['mean_flags']} means and "
-                 f"{r['variance_flags']} variances out of four.")
-    display(Markdown(f"**{name} {angle} ({'declination' if angle == 'delta' else 'right ascension'}).** "
-                     + readings[r['reading']] + flags))
-evidence.measurement_moments(orbit, offsets, 'test', OUT/'figures')
-course.sky_plane_comparison(orbit, offsets, 'test', OUT/'figures')
-(OUT/'measured_angle_stationarity.json').write_text(json.dumps(angle_rows,indent=2)+'\\n')
+Freeze the fitted candidates, then compare one-step prediction, free simulation, and residuals on the same four test trajectories.
 '''),
 ('md', r'''
 ### Check one-step prediction and free simulation
@@ -566,59 +456,29 @@ for label, q in scores.items():
 ('md', r'''
 ### Check the burn path $G$ and noise path $H$
 
-An **innovation** is a measured angle minus its one-step prediction. For this check, the filter standardizes the innovations jointly using its predicted covariance, including correlations among visible angles at the same epoch. These standardized coordinates can mix visible angles, so the whiteness check refers to predictor coordinates. The test-record plots above report the individual measured angles. The simulated sensor injection is verified separately in Notebook 01. These residual tests ask whether the fitted predictor leaves temporal or command-related structure after accounting for the observations.
+An **innovation** is a measured angle minus its one-step prediction. For this check, the filter standardizes the innovations jointly using its predicted covariance, including correlations among visible angles at the same epoch. These standardized coordinates can mix visible angles, so the whiteness check refers to predictor coordinates. Use the same standardized residuals in both panels. The simulated sensor injection is established in Notebook 01.
 
-- **$G$, input–output dynamics.** If past commands still correlate with the innovation, the model may have missed a burn response. We correlate $u_k$ with the innovation at $k+1$ and later, across all three axes and all supported standardized coordinates. We redraw the independent open-loop commands for a maximum-correlation reference while keeping residuals and masks fixed. This screen preserves residual serial dependence and uses observed visibility as fixed. Its conclusion applies to the tested excitation, lags and measurements. The simulated visibility can depend on the trajectory, so this is a screening p-value conditional on the observed mask.
-- **$H$, noise and uncertainty.** If the filter models the predictable part of the angle errors, the innovations should have little residual serial correlation. Ljung–Box tests the longest uninterrupted run in each eligible test trajectory and coordinate. Holm adjustment accounts for the eligible family within each model. The error plots use original sample lags and omit missing pairs. A rejection can reflect dynamics, uncertainty tuning, or the measurement model, even though the simulated sensor noise is white by construction.
+- **$G$ | Do past burns explain part of the prediction error?** Compare the CCF stems with the gray simultaneous limit. It comes from the largest pair-count-scaled CCF across all tested axes, coordinates and delays in each randomized-command draw. A crossing corresponds to a model-wide $p<0.05$ and gives evidence of a remaining burn-related error. The reference conditions on the observed residuals and visibility. Delay 1 pairs $u_k$ with the innovation at $k+1$.
+- **$H$ | Do prediction errors retain serial structure?** The gray ACF band is pointwise, so isolated crossings can occur under whiteness. Use the Holm-adjusted Ljung–Box tests for the decision across all eligible trajectory–coordinate runs. A rejection flags remaining serial structure and motivates checking the predictor or its uncertainty model.
 '''),
 ('code', '''
 reports={label:ld.residual_report(updated['standardized'],test.u,orbit.settings['residual_lags'])
          for label,(updated,_) in predictions.items()}
 residual=reports['Periodic gains']
-evidence.residual_example(reports['Global gains'], OUT/'figures')
-diagnostic_rows = []
-for label, q in reports.items():
-    adjusted = q['ljung_box_holm_p']
-    rejected = np.argwhere(adjusted < alpha)
-    n = q['eligible_whiteness_tests']
-    p = q['ccf_global_p']
-    diagnostic_rows.append(dict(model=label,rejects=len(rejected),eligible=n,
-                                g_p=p,max_command_lag_samples=q['lags']+1))
-    if n == 0:
-        h_reading = 'Visibility left no runs long enough to test whiteness.'
-    elif len(rejected):
-        runs = ', '.join(f'seed {test.seeds[a]}, coordinate {c+1} (adjusted p={adjusted[a,c]:.3g})'
-                         for a,c in rejected)
-        h_reading = f'Some prediction errors retain time structure. Rejected runs: {runs}.'
-    else:
-        h_reading = 'The eligible runs show no detectable serial dependence at the tested lags.'
-    if p is None:
-        g_reading = 'Too few usable command–innovation pairs to test the burn response.'
-    elif p < alpha:
-        g_reading = 'Past burns still predict part of the innovation. Revisit the command-to-angle model.'
-    else:
-        g_reading = 'No detectable command–innovation correlation over the tested lags.'
-    display(Markdown(f'**{label}.** **G:** {g_reading} **H:** {h_reading}'))
-table(['Model','G: command–innovation p','H: Ljung–Box rejections','Eligible runs'],
-      [(r['model'],test_p(r['g_p']),r['rejects'],r['eligible']) for r in diagnostic_rows])
-print('Eligible runs use at least 24 consecutive samples. The input screen covers command-to-angle '
-      f'delays of 1–{diagnostic_rows[0]["max_command_lag_samples"]} samples.')
+evidence.residual_example(reports['Global gains'], alpha, OUT/'figures')
+decisions = residual_table(reports, alpha)
+diagnostic_rows = [dict(model=model, **decision) for model, decision in decisions.items()]
+max_delay = diagnostic_rows[0]['max_command_lag_samples']
+print(f'The CCF screen covers delays 1–{max_delay} samples. '
+      'The Ljung–Box test requires at least 24 consecutive samples.')
 (OUT/'gain_model_diagnostics.json').write_text(json.dumps(diagnostic_rows,indent=2)+'\\n')
-# Retain an angle-by-angle stationarity check for the periodic predictor.
-innovation_rows = ld.stationarity_rows(pred['residual'] / ARCSEC)
-display(Markdown('**Additional check.** ADF and KPSS on the raw periodic-model '
-                 'innovations describe their level behavior. Ljung–Box above tests whiteness.'))
-table(['Raw innovation','Test seed','Consecutive samples','ADF p','KPSS p*','Reading'],
-      [(r['channel'],test.seeds[r['arc']],r['contiguous_samples'],test_p(r['adf_p']),
-        test_p(r['kpss_p']),r['reading']) for r in innovation_rows])
-(OUT/'innovation_stationarity.json').write_text(json.dumps(innovation_rows,indent=2)+'\\n')
 np.savez_compressed(OUT/'residual_checks.npz',**{k:v for k,v in residual.items() if isinstance(v,np.ndarray)})
 (OUT/'optical_residual_summary.json').write_text(json.dumps({k:v for k,v in residual.items() if not isinstance(v,np.ndarray)},indent=2)+'\\n')
 '''),
 ('md', r'''
 ### Check the Gaussian working model
 
-Use a common standard-normal reference for the known sensor noise and the covariance-standardized held-out innovations. The histogram asks whether the spread and shape match the assumed distribution. The ACF asks whether errors remain related across lags. In this coordinate, the recovered noise has a standardized SD of 0.97 and the innovation has an SD of 1.17, so the fitted predictor leaves more scatter than its predicted covariance suggests. One innovation lag exceeds the pointwise band. The model-wide Ljung–Box tests above use a different decision rule and give zero rejections after Holm adjustment.
+Use a common standard-normal reference for the known sensor noise and the covariance-standardized held-out innovations. The histogram asks whether the spread and shape match the assumed distribution. The ACF asks whether errors remain related across lags. In this coordinate, the recovered noise has a standardized SD of 0.97 and the innovation has an SD of 1.17, so the fitted predictor leaves more scatter than its predicted covariance suggests. Read the difference in spread as a covariance calibration check. Use the preceding H decision for serial dependence.
 '''),
 ('code', '''
 evidence.noise_likelihood_check(orbit, test, predictions['Global gains'][0]['standardized'],
@@ -670,7 +530,7 @@ display(Markdown('The paired comparison uses one starting departure and one obse
 ('md', r'''
 ### Conclusion and identification-loop decision
 
-**Experiment and structure.** The observed angles have phase-dependent sample statistics, and the strength of stationarity evidence varies by channel. The measured Welch spectra provide limited evidence for a common linear frequency response over the observed phases. The matched no-burn experiment in Notebook 01 distinguishes weak pooled coherence from a lack of physical burn response. The physical checks show a phase-dependent impulse response and local open-loop growth. Use the nonlinear orbit and angle models for simulation and the phase-dependent local model for the predictor.
+**Structure.** The phase-dependent impulse response established in Notebook 01 motivates keeping the phase-indexed dynamics in both fits. The comparison here tests whether the gain coefficients themselves need to vary with phase.
 
 **Orders and estimate.** The three-coefficient global gain model minimizes nominal BIC. The nine- and eighteen-coefficient fits reduce the training loss, with $\Delta\mathrm{BIC}$ of 34.4 and 84.4. The best validation RMS has little separation from the three-window fit at the displayed precision. Retain the simpler gain law and compare it with the smoothed periodic fit under the same conditions.
 
@@ -681,14 +541,9 @@ display(Markdown('The paired comparison uses one starting departure and one obse
 ('md', r'''
 ## Supporting channel figures
 
-The full channel plots give the context for the worked examples and use the same visibility and spectral conventions.
+Check what the worked residual figure shows across all eligible predictor coordinates and both gain models.
 '''),
 ('code', '''
-course.ensemble_moments(orbit, offsets, 'test', OUT/'figures')
-course.angle_segments(orbit, offsets, angle_rows, test.seeds, 'test', OUT/'figures')
-plots.spectra(orbit, spec, OUT/'figures')
-course.navigation_frf(spec, threshold, OUT/'figures')
-course.measured_frf(angle_spectra[short], short, fs, threshold, OUT/'figures')
 course.residual_checks(reports, 'heldout', alpha, OUT/'figures')
 ''')]
 

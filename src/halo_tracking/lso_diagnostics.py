@@ -54,6 +54,22 @@ def pooled_acf(records, lags):
     return acf, pairs
 
 
+def correlation_bounds(report, alpha=.05):
+    """Pointwise ACF and simultaneous CCF limits under the report's screening rules."""
+    acf_counts = report['acf_pairs']
+    acf = np.divide(stats.norm.isf(alpha/2), np.sqrt(acf_counts),
+                    out=np.full(acf_counts.shape, np.nan), where=acf_counts > 0)
+    null = report['ccf_null_max']
+    ccf_counts = report['ccf_pairs']
+    ccf = np.full(ccf_counts.shape, np.nan)
+    # Reject for p < alpha, including the observed sample in the Monte Carlo rank.
+    rank = len(null)+2-int(np.ceil(alpha*(len(null)+1)))
+    if 1 <= rank <= len(null):
+        critical = np.sort(null)[rank-1]
+        np.divide(critical, np.sqrt(ccf_counts), out=ccf, where=np.isfinite(report['ccf']))
+    return acf, ccf
+
+
 def residual_report(e,commands,lags=12):
     """ACF/CCF at actual lags, without joining across missing observations.
 
@@ -78,15 +94,17 @@ def residual_report(e,commands,lags=12):
         return result,counts
     ccf,ccf_pairs=correlations(commands)
     ccf_p = None
+    null_max = np.empty(0)
     if np.isfinite(ccf).any():
         observed = np.nanmax(abs(ccf) * np.sqrt(ccf_pairs))
         rng = np.random.default_rng(696012)
-        exceed = 0
         repetitions = 199
-        for _ in range(repetitions):
+        null_max = np.empty(repetitions)
+        for i in range(repetitions):
             # Pearson correlation is invariant to the command draw's scale.
             null, count = correlations(rng.normal(size=commands.shape))
-            exceed += np.nanmax(abs(null) * np.sqrt(count)) >= observed
+            null_max[i] = np.nanmax(abs(null) * np.sqrt(count))
+        exceed = np.count_nonzero(null_max >= observed)
         ccf_p = (1 + exceed) / (repetitions + 1)
     p=np.full((arcs,channels),np.nan); lengths=np.zeros_like(p,dtype=int)
     for a in range(arcs):
@@ -102,7 +120,7 @@ def residual_report(e,commands,lags=12):
         adjusted[np.isfinite(p)]=holm(p[np.isfinite(p)])
     return dict(acf=acf,acf_pairs=pairs,ccf=ccf,ccf_pairs=ccf_pairs,
                 ljung_box_p=p,ljung_box_holm_p=adjusted,contiguous_lengths=lengths,
-                ccf_global_p=ccf_p,
+                ccf_global_p=ccf_p, ccf_null_max=null_max,
                 standardized_mean=np.divide(
                     np.nansum(e, axis=(0, 1)), np.isfinite(e).sum(axis=(0, 1)),
                     out=np.full(channels, np.nan), where=np.isfinite(e).any(axis=(0, 1))),lags=lags,

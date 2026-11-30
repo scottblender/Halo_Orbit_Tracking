@@ -3,7 +3,7 @@ import matplotlib.pyplot as plt
 import numpy as np
 
 from .lso_course_plots import FIGURE_STYLE, angle_welch
-from .lso_diagnostics import pooled_acf
+from .lso_diagnostics import correlation_bounds, pooled_acf
 from .lso_report_plots import BLUE, GREEN, RED, finish
 from .lso_stationkeeping import measured_angle_offsets
 from .measurements import ARCSEC, predict, wrap
@@ -266,30 +266,45 @@ def gain_sensitivities(global_fit, periodic_fit, out):
 
 
 @plt.rc_context(FIGURE_STYLE)
-def residual_example(report, out):
+def residual_example(report, alpha, out):
     """Focus the two residual tests on the same prespecified predictor coordinate."""
     c = LSO1_DECLINATION
     lags = report['lags']
     lag = np.arange(1, lags+1)
     delay = np.arange(1, lags+2)
     fig, (a, b) = plt.subplots(1, 2, figsize=(9, 3.5), sharey=True)
-    pairs = report['acf_pairs'][:, c]
-    band = np.divide(1.96, np.sqrt(pairs), out=np.full(lags, np.nan), where=pairs > 0)
+    acf_bounds, ccf_bounds = correlation_bounds(report, alpha)
+    level = f'{100*(1-alpha):g}%'
+    band = acf_bounds[:, c]
     acf = report['acf'][:, c]
-    a.fill_between(lag, -band, band, color='.9')
+    a.fill_between(lag, -band, band, color='.9', label=f'{level} pointwise band')
     a.vlines(lag, 0, acf, color=BLUE)
     a.plot(lag, acf, '.', color=BLUE)
+    outside = abs(acf) > band
+    a.scatter(lag[outside], acf[outside], s=40, facecolors='none', edgecolors=RED, zorder=4)
+    a.legend(frameon=False, fontsize=8, loc='lower left')
+    # All three commands share the same observed pairs in this experiment.
+    band = ccf_bounds[:, c, 0]
+    b.fill_between(delay, -band, band, color='.9', label=f'{level} simultaneous limit')
     for j, (axis, color) in enumerate(zip('XYZ', (BLUE, GREEN, RED))):
         x = delay+.16*(j-1)
         values = report['ccf'][:, c, j]
         b.vlines(x, 0, values, color=color)
         b.plot(x, values, '.', color=color, label=axis)
+        outside_ccf = abs(values) > ccf_bounds[:, c, j]
+        b.scatter(x[outside_ccf], values[outside_ccf], s=40, facecolors='none',
+                  edgecolors=RED, zorder=4)
     for ax in (a, b):
         ax.axhline(0, color='.6', lw=.8)
-    a.set(title='H · Innovation ACF', xlabel='Innovation lag [samples]', ylabel='Correlation')
-    b.set(title='G · Past burn–innovation CCF', xlabel='Command-to-innovation delay [samples]')
-    b.legend(title='Burn axis', frameon=False, ncol=3, fontsize=8)
+    acf_count = np.count_nonzero(outside)
+    ccf_count = np.count_nonzero(abs(report['ccf'][:, c, :]) > ccf_bounds[:, c, :])
+    a.set(title=f'H · Innovation ACF\nOutside pointwise band: {acf_count}',
+          xlabel='Innovation lag [samples]', ylabel='Correlation')
+    b.set(title=f'G · Past burn–innovation CCF\nOutside simultaneous limit: {ccf_count}',
+          xlabel='Command-to-innovation delay [samples]')
+    b.legend(frameon=False, ncol=2, fontsize=8, loc='lower left')
     fig.suptitle('Global gains · held-out predictor coordinate 2')
     finish(fig, out, 'heldout_residual_example',
            'Read the noise-path and burn-path residual checks on the same correlation scale.',
-           'The gray band is the ACF pointwise white-noise reference. The table gives the model-wide tests across all eligible coordinates and lags.')
+           'Rings mark crossings in the worked coordinate. The table applies the model-wide '
+           'maximum CCF test for G and the Holm-adjusted Ljung–Box test for H.')
