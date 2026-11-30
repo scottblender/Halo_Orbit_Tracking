@@ -27,6 +27,8 @@ ROOT=Path.cwd()
 if not (ROOT/'configs').exists(): ROOT=ROOT.parent
 OUT=ROOT/'artifacts'/'stationkeeping'
 OUT.mkdir(parents=True,exist_ok=True)
+COHERENCE_HEADERS = ['Output', 'Windows', 'Peak pairwise', 'Peak multiple',
+                     'Multiple coherence ≥ screen [cycles/day]']
 plots.style()
 def table(headers,rows):
     display(Markdown('| '+' | '.join(headers)+' |\\n| '+' | '.join(['---']*len(headers))+' |\\n'+
@@ -47,14 +49,37 @@ table(['Angle', *[f'{L} samples: windows / supported nonzero bins' for L in angl
         *[f"{q[c]['segments']} / {np.count_nonzero(q[c]['supported'][1:])}"
            if q[c] is not None else '0 / 0' for q in angle_spectra.values()])
        for c in range(training_offsets.shape[-1])])
-course.measured_frf(angle_spectra[short], short, fs,
-                    orbit.settings['coherence_threshold'], OUT/'figures')
+threshold = orbit.settings['coherence_threshold']
+table(COHERENCE_HEADERS, course.coherence_rows(
+    [(f'LSO {c//2+1} {("α", "δ")[c%2]} · {L} samples', q, 0)
+     for L, channels in angle_spectra.items() for c, q in enumerate(channels)], threshold))
+course.measured_frf(angle_spectra[short], short, fs, threshold, OUT/'figures')
 '''
 
 MEASURED_WELCH_TEXT = r'''
 ### Welch and FRF directly from measured angles
 
-Following Studios 7–8 and Lecture 8, estimate the MIMO response separately for each visible angle. Matched Hann windows stay within uninterrupted runs. Pair the pre-burn angle at epoch $k$ with command $u_k$ to retain the physical delay. Short windows give more visible windows at the expense of frequency resolution. These PSD, gain, phase and coherence estimates summarize the sampled phases of the orbit. Pairwise coherence is a screen for each input–output pair.
+Following Studios 7–8 and Lecture 8, estimate the MIMO response separately for each visible angle. Matched Hann windows stay within uninterrupted runs. Pair the pre-burn angle at epoch $k$ with command $u_k$ to retain the physical delay. Short windows give more visible windows at the expense of frequency resolution. These PSD, gain, phase and coherence estimates summarize the sampled phases of the orbit. Short visibility intervals can leave much less averaging at one site than at another. The 16-sample plots use the windows that all sites can supply. The table also includes the longer-window estimates, so you can compare the frequencies and the amount of averaging before interpreting any peak.
+'''
+
+
+COHERENCE_TEXT = r'''
+### Where do the burn commands explain the output?
+
+Pairwise magnitude-squared coherence compares one command axis with one output. Multiple coherence uses all three command axes together. At frequency $f$, the fraction of the estimated output PSD accounted for by the best linear spectral fit is
+
+$$\gamma^2_{y\mid\mathbf u}(f)=
+\frac{S_{y\mathbf u}(f)S_{\mathbf u\mathbf u}(f)^{-1}S_{\mathbf u y}(f)}{S_{yy}(f)}.$$
+
+Read the black curve against the 0.8 screening line. For example, 0.8 means the linear spectral fit accounts for 80% of the estimated output power at that bin in these windows. The table lists the frequencies that meet the screen. This is a descriptive, finite-record estimate for the sampled phases. With few averaged windows, fitted coherence can be high by chance, especially when fitting three inputs. Initial departures, sensor noise, and phase-varying response can all contribute to output power outside the linear fit. High joint coherence does not tell us which single command axis is responsible.
+'''
+
+NAVIGATION_COHERENCE = '''
+threshold = orbit.settings['coherence_threshold']
+table(COHERENCE_HEADERS, course.coherence_rows(
+    [(f'{axis} position · {q["length"]} samples', q, c)
+     for q in (spec, spectra[orbit.n]) for c, axis in enumerate('XYZ')], threshold))
+course.navigation_frf(spec, threshold, OUT/'figures')
 '''
 
 INTRO = [
@@ -106,6 +131,7 @@ ADF tests a unit-root null and KPSS tests a level-stationarity null. At 5%, reje
 ('code', '''
 offsets = sk.measured_angle_offsets(orbit, training)
 angle_checks = ld.stationarity_rows(offsets)
+course.stationarity_example(orbit, offsets, angle_checks, training.seeds, 'training', OUT/'figures')
 def p_value(value):
     return '—' if value is None else f'{value:.3g}'
 table(['Measured offset','Training seed','Consecutive samples','ADF p','KPSS p*',
@@ -129,6 +155,7 @@ for r in angle_checks:
         reading+=f" The segment check flags {r['mean_flags']} means and {r['variance_flags']} variances out of four."
     display(Markdown(f'**{name} {label}.** {reading}'))
 course.ensemble_moments(orbit, offsets, 'training', OUT/'figures')
+course.sky_plane_comparison(orbit, offsets, 'training', OUT/'figures')
 course.angle_segments(orbit, offsets, angle_checks, training.seeds, 'training', OUT/'figures')
 (OUT/'training_angle_stationarity.json').write_text(json.dumps(angle_checks,indent=2)+'\\n')
 '''),
@@ -148,18 +175,15 @@ spec=spectra[s['welch_length']]
 table(['Window samples','Resolution [cycles/day]','Averaged windows','Supported nonzero bins'],
       [(L,f"{86400/(orbit.dt_s*L):.3g}",q['segments'],
         f"{np.sum(q['supported'][1:])}/{len(q['supported'])-1}") for L,q in spectra.items()])
-threshold=s['coherence_threshold']
-table(['Direct command–position pair','Bins above coherence screen','Total supported nonzero bins'],
-      [(axis,int(np.count_nonzero(spec['coherence'][1:,c,c][spec['supported'][1:]]>=threshold)),
-        int(np.sum(spec['supported'][1:]))) for c,axis in enumerate('XYZ')])
 cycle_per_day=86400/(orbit.n*orbit.dt_s)
 display(Markdown(f"**Resolution and support.** The orbital fundamental is {cycle_per_day:.3f} cycles/day. "
                  f"The {spec['length']}-sample window resolves {86400/(orbit.dt_s*spec['length']):.3f} "
                  "cycles/day, so use it to examine broader frequency content. "
                  "A full-orbit window resolves the fundamental with one window per trajectory."))
 plots.spectra(orbit,spec,OUT/'figures')
-plots.frf(spec,OUT/'figures')
 '''),
+('md', COHERENCE_TEXT),
+('code', NAVIGATION_COHERENCE),
 ('md', MEASURED_WELCH_TEXT),
 ('code', MEASURED_WELCH),
 ('md', r'''
@@ -283,6 +307,7 @@ test = data['test']
 alpha = orbit.settings['alpha']
 offsets = sk.measured_angle_offsets(orbit, test)
 angle_rows = ld.stationarity_rows(offsets)
+course.stationarity_example(orbit, offsets, angle_rows, test.seeds, 'test', OUT/'figures')
 
 def test_p(value):
     return '—' if value is None else f'{value:.3g}'
@@ -309,6 +334,7 @@ for r in angle_rows:
     display(Markdown(f"**{name} {angle} ({'declination' if angle == 'delta' else 'right ascension'}).** "
                      + readings[r['reading']] + flags))
 course.ensemble_moments(orbit, offsets, 'test', OUT/'figures')
+course.sky_plane_comparison(orbit, offsets, 'test', OUT/'figures')
 course.angle_segments(orbit, offsets, angle_rows, test.seeds, 'test', OUT/'figures')
 (OUT/'measured_angle_stationarity.json').write_text(json.dumps(angle_rows,indent=2)+'\\n')
 '''),
@@ -358,22 +384,23 @@ The Welch estimate below uses the known training commands and the reconstructed 
 '''),
 ('code', '''
 training = data['training']
-welch = {}
+spectra = {}
 for L in sorted({orbit.settings['welch_length'], orbit.n}):
-    welch[L] = sd.welch_bundle(training.u, training.y[:,:-1], 1/orbit.dt_s, L)
+    spectra[L] = sd.welch_bundle(training.u, training.y[:,:-1], 1/orbit.dt_s, L)
 table(['Window samples','Resolution [cycles/day]','Windows','Supported nonzero bins',
        'X/Y/Z bins meeting coherence screen'],
       [(L, f'{86400/(orbit.dt_s*L):.3g}', q['segments'],
         f"{np.sum(q['supported'][1:])}/{len(q['supported'])-1}",
         ' / '.join(str(np.count_nonzero(q['coherence'][1:,c,c][q['supported'][1:]]
                        >= orbit.settings['coherence_threshold'])) for c in range(3)))
-       for L,q in welch.items()])
+       for L,q in spectra.items()])
 print(f"The pairwise coherence screen is {orbit.settings['coherence_threshold']:.2f}. "
       "Short windows yield more averages. Full-orbit windows resolve one cycle per orbit.")
-spec = welch[orbit.settings['welch_length']]
+spec = spectra[orbit.settings['welch_length']]
 plots.spectra(orbit, spec, OUT/'figures')
-plots.frf(spec, OUT/'figures')
 '''),
+('md', COHERENCE_TEXT),
+('code', NAVIGATION_COHERENCE),
 ('md', MEASURED_WELCH_TEXT),
 ('code', MEASURED_WELCH),
 ('md', r'''

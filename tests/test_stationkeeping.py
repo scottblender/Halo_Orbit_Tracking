@@ -79,6 +79,10 @@ def test_mimo_welch_recovers_cross_axis_gain_and_delay():
     instantaneous=welch_bundle(u,u@mapping.T,1.,128)
     np.testing.assert_allclose(instantaneous['H'],
                                np.broadcast_to(mapping,instantaneous['H'].shape),atol=1e-12)
+    np.testing.assert_allclose(instantaneous['multiple_coherence'], 1., atol=1e-12)
+    assert np.all(instantaneous['coherence'].max(axis=-1) < 1.)
+    silent = welch_bundle(u, np.zeros_like(y), 1., 128)
+    assert np.isnan(silent['multiple_coherence']).all()
     assert spec['nonoverlap_segments']==160
     assert spec['dof']==320
 

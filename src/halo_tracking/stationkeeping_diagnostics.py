@@ -89,13 +89,18 @@ def welch_bundle(u, y, fs, length=32, overlap=.5):
     cond = np.linalg.cond(suu)
     H = syu @ np.linalg.pinv(suu, rcond=1e-8)
     supported = (cond < 1e6) & (count >= 2*u.shape[-1])
+    explained = np.einsum('fyi,fyi->fy', H, syu.conj()).real
+    multiple = np.divide(explained, sy, out=np.full_like(sy, np.nan),
+                         where=supported[:, None] & (sy > 0))
+    multiple = np.clip(multiple, 0, 1)
     H[~supported] = np.nan
     denom = sy[:, :, None]*su[:, None, :]
     coh = np.clip(np.divide(abs(syu)**2, denom, out=np.zeros_like(denom), where=denom>0), 0, 1)
     nu = 2*k0  # Studio 08 conservative non-overlap count; nominal WSS interpretation
     band = np.array([nu/stats.chi2.ppf(.975, nu), nu/stats.chi2.ppf(.025, nu)])
     return dict(f=np.fft.rfftfreq(length, 1/fs), suu=su, syy=sy, H=H,
-                coherence=coh, input_spectral_condition=cond, supported=supported,
+                coherence=coh, multiple_coherence=multiple,
+                input_spectral_condition=cond, supported=supported,
                 segments=count, nonoverlap_segments=k0, dof=nu,
                 psd_band_factor=band, length=length, overlap=overlap)
 
