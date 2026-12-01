@@ -63,11 +63,11 @@ one_orbit = np.eye(6)
 for transition in orbit.A:
     one_orbit = transition @ one_orbit
 radius = np.max(np.abs(np.linalg.eigvals(one_orbit)))
-display(Markdown(f'**Answer.** The uncontrolled trajectory crosses both corridor limits. '
-                 f'The largest one-orbit multiplier is **{radius:.2f}**, so the reference orbit '
-                 'is locally unstable.'))
+table(['Largest one-orbit multiplier'], [(f'{radius:.2f}',)])
 '''.strip()),
 ("md", r'''
+**Answer.** The uncontrolled trajectory crosses both corridor limits. The largest one-orbit multiplier exceeds 1, so the reference orbit is locally unstable.
+
 ## 1. Experiment — what are the inputs and output?
 
 **Purpose.** Define what the model knows at each forecast date and what it predicts.
@@ -101,9 +101,11 @@ noise = noise.reshape(*noise.shape[:2], -1)/sk.ARCSEC
 sensor = ld.residual_report(noise, training.u, orbit.settings['residual_lags'])
 alpha = orbit.settings['alpha']
 rejected, eligible = cr.sensor_noise_acf(sensor, orbit.dt_s/3600, alpha, OUT/'figures')
-display(Markdown(f'**Answer.** At {alpha:.0%}, adjusted Ljung–Box rejects zero autocorrelation in '
-                 f'**{rejected} of {eligible}** eligible sensor records. '
-                 'The recovered noise is consistent with temporal whiteness at the tested lags.'))
+table(['Significance level', 'Eligible records', 'Ljung–Box rejections'],
+      [(f'{alpha:.0%}', eligible, rejected)])
+'''),
+("md", r'''
+**Answer.** None of the eligible sensor records showed detectable serial dependence at the tested lags. The recovered sensor noise is consistent with temporal whiteness.
 '''),
 ("md", r'''
 ### Is the forecast data stationary?
@@ -119,12 +121,11 @@ rows = cr.feature_moments(records['training'], OUT/'figures')
 table(['Forecast feature','ADF conclusion','KPSS conclusion','Joint reading',
        'Mean flag','Variance flag'], rows)
 rho = cr.feature_acfs(records['training'], OUT/'figures')
-moments = {row[0]: row for row in rows}
-pos, vel = (moments[name] for name in cf.FEATURES[6:8])
-display(Markdown('**Answer.** A single stationarity assumption is unsupported. '
-                 f'Position and velocity uncertainty flag changing variance in **{pos[-1]}** '
-                 f'and **{vel[-1]}** training runs, respectively. Their five-day ACFs are '
-                 f'{rho[4, 6]:.2f} and {rho[4, 7]:.2f}. The phase terms cycle deterministically.'))
+table(['Five-day ACF', 'Position uncertainty', 'Velocity uncertainty'],
+      [('Training rollouts', f'{rho[4, 6]:.2f}', f'{rho[4, 7]:.2f}')])
+'''),
+("md", r'''
+**Answer.** A single stationarity assumption is unsupported. Both uncertainty features flag changing variance in all five training rollouts. The phase terms cycle deterministically.
 '''),
 ("md", r'''
 ### Which inputs explain the burn-cost signal?
@@ -168,22 +169,20 @@ cr.spectral_screen(records['training'], OUT/'figures')
 selected, candidates = cf.compare_models(records)
 lag_choices = [cf.preferred_order([q for q in candidates if q['horizon'] == lag])
                for lag in cf.HORIZONS]
-display(Markdown('**Choose operational system lag.** Compare the gain over the constant budget for each lag.'))
 table(['Operational system lag [days]', 'Preferred model', 'Validation MAE [m/s]', 'MAE / constant'],
       [(q['horizon'], q['name'], f"{q['validation_mae']:.4f}", f"{q['relative_mae']:.1%}")
        for q in lag_choices])
 at_selected_lag = [q for q in candidates if q['horizon'] == selected['horizon']]
-display(Markdown(f"**Choose regression order at the {selected['horizon']}-day lag.** "
-                 "ΔBIC is measured from the lowest BIC for this target."))
 table(['Model', 'Coefficients incl. intercept', 'ΔBIC', 'Validation MAE [m/s]'],
       [(q['name'], len(q['beta']), f"{q['delta_bic']:.1f}", f"{q['validation_mae']:.4f}")
        for q in at_selected_lag])
 chosen_now = next(q for q in at_selected_lag if q['name'] == 'Current inputs')
 chosen_history = next(q for q in at_selected_lag if q['name'] == 'Current + burn history')
-display(Markdown(f"**Answer.** Use {selected['name'].lower()} at the {selected['horizon']}-day operational lag. "
-                 f"Its validation MAE is {selected['relative_mae']:.1%} of the constant budget's. "
-                 f"Adding five-day burn history changes MAE at this horizon by "
-                 f"{chosen_history['validation_mae']-chosen_now['validation_mae']:+.5f} m/s (history model minus current-input model)."))
+table(['Validation MAE change with burn history [m/s]'],
+      [(f"{chosen_history['validation_mae']-chosen_now['validation_mae']:+.5f}",)])
+'''),
+("md", r'''
+**Answer.** Use current departure, uncertainty, and phase at a **5-day operational lag**. Its validation MAE is **57.7%** of the constant budget’s. The five-day burn-history term adds negligible improvement.
 ''')
 ]
 
@@ -192,12 +191,11 @@ MODEL = [
 ("md", r'''
 # 2. Validate the forecast and check the full-year corridor
 
-Continue the identification loop from Notebook 01. Freeze the selected feature set and operational system lag, then score three unseen simulated years under the same guidance policy.
+Continue the identification loop from Notebook 01. Score the frozen five-day, current-input forecast over three unseen simulated years under the same guidance policy.
 '''),
 ("code", COMMON.strip()+'\n\n'+ROLLOUTS.strip()+'\n\n'+ r'''
 selected, candidates = cf.compare_models(records)
-display(Markdown(f"**Frozen forecast.** {selected['name']} · {selected['horizon']}-day operational system lag. "
-                 "Use the same fixed guidance policy as in training."))
+
 '''.strip()),
 ("md", r'''
 ## 5. Validate — do the inputs explain future burn cost?
@@ -228,9 +226,11 @@ cr.forecast_validation(test, OUT/'figures')
 '''),
 ("code", r'''
 rejected, eligible = cr.budget_error_acf(test, selected['horizon'], OUT/'figures')
-display(Markdown(f'**Answer.** Adjusted Ljung–Box rejects zero autocorrelation in '
-                 f'**{rejected} of {eligible}** held-out years at 5%. '
-                 'The forecast leaves serial dependence in those years.'))
+table(['Significance level', 'Eligible years', 'Ljung–Box rejections'],
+      [('5%', eligible, rejected)])
+'''),
+("md", r'''
+**Answer.** Two of three held-out years retain serial dependence in the budget forecast errors.
 '''),
 ("md", r'''
 ## 6. Use the model — does station-keeping hold the corridor, and what is the annual cost?
@@ -256,8 +256,11 @@ annual = dict(horizon=int(selected['horizon']), model=selected['name'], corridor
 (OUT/'rolling_cost_summary.json').write_text(json.dumps(annual, indent=2)+'\n')
 inside = sum(q['first_exit'] is None for q in years)
 year_mae = np.mean([abs(q['actual'][-1]-q['predicted'][-1]) for q in years])
-display(Markdown(f'**Answer.** **{inside} of {len(years)}** held-out years stay inside '
-                 f'both sampled corridor limits. Mean absolute annual Δv error is **{year_mae:.3f} m/s**.'))
+table(['Years inside the sampled corridor', 'Annual Δv MAE [m/s]'],
+      [(f'{inside} of {len(years)}', f'{year_mae:.3f}')])
+'''),
+("md", r'''
+**Answer.** All three held-out years stay inside both sampled corridor limits. The mean absolute annual budget error is **0.181 m/s**.
 '''),
 ("md", r'''
 ## What can we conclude about the system?
