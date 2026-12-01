@@ -217,32 +217,60 @@ cr.forecast_validation(test, OUT/'figures')
 **Answer.** On common dates the five-day forecast reduces held-out MAE from **0.051 to 0.031 m/s**, about **40%**. The forecast is useful for budgeting under the tested guidance policy.
 '''),
 ("md", r'''
-### Check G — do any inputs still track forecast error?
+### Δv regression — do the inputs still track forecast errors?
 
-**Purpose.** Check the fitted input–output relation, called $G$ in system identification.
+**Purpose.** Use the G-style input–residual CCF to assess the fitted relationship between the forecast features and future Δv.
 
-**Reason.** Read the input–residual CCF against the input–output CCF. If the forecast captures the input–output relation, earlier inputs should have little association with the remaining errors. Positive lead means the input came first. The daily forecast windows overlap, so these CCF peaks are descriptive.
+**Reason.** The input–cost CCF shows the original associations. The input–residual CCF shows what remains after fitting. Positive lead places the input first. The daily targets overlap, so the CCF peaks are descriptive.
 '''),
 ("code", r'''
 ccf_rows = cr.causal_ccfs(records['training'], test, selected['horizon'], OUT/'figures')
 table(['Feature', 'Peak cost lead [day]', 'Cost CCF', 'Peak error lead [day]', 'Error CCF'], ccf_rows)
 '''),
 ("md", r'''
-**Answer.** Sine of phase has the strongest input–cost association, with peak magnitude **0.77**. Velocity uncertainty has the strongest remaining input–residual association, with peak magnitude **0.26**. This flags a possible gap in $G$. A dependence-aware significance test would be needed for a formal pass or fail.
+**Answer.** The strongest input–cost association is for sine of phase, with peak magnitude **0.77**. Velocity uncertainty has the largest remaining input–residual peak, **0.26**. That flags a possible gap in the Δv regression. These CCFs leave formal significance open.
 '''),
 ("md", r'''
-### Check H — are the forecast residuals white?
+### Δv regression — do errors carry over between windows?
 
-**Purpose.** Check whether the budget forecast leaves serially correlated errors.
+**Purpose.** Check for serial correlation in held-out five-day budget forecast errors.
 
-**Reason.** In system identification, $H$ describes how disturbances enter the modeled output. Here the regression has no fitted noise dynamics, so the whiteness check tests whether that simplification is adequate. Ljung–Box tests serial correlation in errors from disjoint five-day windows, which share no burns.
+**Reason.** Ljung–Box tests the errors on nonoverlapping five-day windows within each independent rollout. Each rollout spans one simulated year. The budget regression predicts a five-day total and has no fitted noise model $H$.
 '''),
 ("code", r'''
 rejected, eligible = cr.budget_error_whiteness(test, selected['horizon'])
-print(f'Adjusted Ljung–Box at 5%: {rejected} of {eligible} years rejected.')
+print(f'Adjusted Ljung–Box at 5%: {rejected} of {eligible} independent rollouts rejected.')
 '''),
 ("md", r'''
-**Answer.** The white-error assumption fails in **two of three** held-out years. The budget residuals still contain temporal structure. Notebook 01 separately checks the whiteness of the injected LSO sensor noise.
+**Answer.** Rollouts **1 and 3** show serial correlation in the five-day budget errors. Rollout 2 gives insufficient evidence of serial correlation. The result describes the budget forecast.
+'''),
+("md", r'''
+### LSO angle predictor — do the G and H checks pass?
+
+**Purpose.** Validate the periodic-STM angle predictor used to fit the actuator gains.
+
+**Reason.** Use independent optical test trajectories with randomly commanded burns. The residual is the observed LSO angle minus its one-step prediction, standardized by the predicted innovation covariance. Check $G$ with the burn–innovation CCF. The global CCF p-value accounts for the scan over command axes, angle channels, and lags. Check $H$ with the innovation ACF using Holm-adjusted Ljung–Box tests on eligible contiguous records. These tests apply to the calibration predictor. The long-horizon controller uses extended navigation.
+'''),
+("code", r'''
+from halo_tracking import lso_diagnostics as ld
+
+optical_test = optical['test']
+innovations = sk.predict(orbit, optical_test, gains)['standardized']
+report = ld.residual_report(innovations, optical_test.u, orbit.settings['residual_lags'])
+alpha = orbit.settings['alpha']
+acf_limit, ccf_limit = ld.correlation_bounds(report, alpha)
+ccf_crossings = np.count_nonzero(np.abs(report['ccf']) > ccf_limit)
+acf_crossings = np.count_nonzero(np.abs(report['acf']) > acf_limit)
+p_value = report['ccf_global_p']
+g_text = f'{p_value:.3g}' if p_value is not None else 'Unavailable'
+rejected = np.count_nonzero(report['ljung_box_holm_p'] < alpha)
+eligible = report['eligible_whiteness_tests']
+table(['G: CCF crossings', 'G: global CCF p', 'H: pointwise ACF crossings',
+       'H: adjusted Ljung–Box rejections'],
+      [(ccf_crossings, g_text, acf_crossings, f'{rejected}/{eligible}')])
+'''),
+("md", r'''
+**Answer.** For the optical predictor, the $G$ screen finds no detectable burn–innovation correlation (**p = 0.715**). The $H$ check finds **0 of 24** eligible records with significant serial dependence after adjustment, despite three pointwise ACF crossings. This supports the one-step innovation model at the tested lags. The separate sensor check in Notebook 01 concerns the injected LSO noise itself.
 '''),
 ("md", r'''
 ## 6. Use the model — does station-keeping hold the corridor, and what is the annual cost?
@@ -292,8 +320,8 @@ table(['Years inside the sampled corridor', 'Annual Δv MAE [m/s]'],
 | Invertibility | The scalar total cannot uniquely recover the input state or burn sequence. |
 | Lag and order | A 5-day operational lag and the current-input regression give the best supported budget over the tested windows. Forecasts update daily under the tested guidance policy. |
 | Sensor noise | White LSO sensor noise is the only injected random disturbance during the station-keeping run. Its temporal whiteness check passes. |
-| Check G | Velocity uncertainty retains the largest descriptive input–residual CCF peak, with magnitude 0.26. |
-| Check H | The white forecast-error assumption fails in two of three held-out years. |
+| Optical predictor G and H | No detectable burn–innovation association or serial correlation in standardized innovations at the tested lags. |
+| Δv regression residuals | Velocity uncertainty has the largest descriptive input–residual CCF peak, with magnitude 0.26. Five-day errors show serial correlation in held-out rollouts 1 and 3. |
 ''')
 ]
 
