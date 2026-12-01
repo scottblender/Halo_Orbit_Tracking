@@ -37,6 +37,7 @@ print('Saved figures:', len(figures))
 
 summary = json.loads((OUT / 'rolling_cost_summary.json').read_text(encoding='utf-8'))
 years = summary['rollouts']
+limits = np.asarray(summary['corridor_limits'])
 assert summary['horizon'] in (5, 10, 15)
 assert len(years) >= 2 and len({q['seed'] for q in years}) == len(years)
 for year in years:
@@ -51,4 +52,12 @@ for year in years:
     assert np.all(np.diff(actual) >= 0) and np.all(np.diff(forecast) >= 0)
     if year['first_exit'] is not None:
         assert 0 <= year['first_exit'] <= day[-1]
+    corridor_days = np.asarray(year['corridor_edges'])
+    peaks = np.asarray(year['corridor_peaks'])
+    assert peaks.shape == (len(corridor_days)-1, 2)
+    assert np.isfinite(peaks).all() and (peaks >= 0).all()
+    assert corridor_days[0] == 0 and np.isclose(corridor_days[-1], day[-1])
+    assert np.allclose(np.diff(corridor_days)[:-1], 1.)
+    assert 0 < np.diff(corridor_days)[-1] <= 1.
+    assert bool(np.any(peaks > limits)) == (year['first_exit'] is not None)
 print(f'Validated disjoint rolling annual backtests for {len(years)} independent test rollouts.')

@@ -15,32 +15,45 @@ def feature_moments(records, out):
     mean, sd = x.mean(axis=0), x.std(axis=0, ddof=1)
     fig, axes = plt.subplots(4, 3, figsize=(11, 8.8), sharex=True)
     rows = []
-    for j, (ax, name) in enumerate(zip(axes.flat, cf.FEATURES)):
+    order = (6, 7, 8, 9, *range(6), 10)
+    adf_all, kpss_any = [], []
+    for ax, j in zip(axes.flat, order):
+        name = cf.FEATURES[j]
         ax.plot(time, mean[:, j], color=BLUE, label='Mean')
         ax.fill_between(time, mean[:, j]-sd[:, j], mean[:, j]+sd[:, j],
                         color=BLUE, alpha=.16, label='Mean ± 1 SD')
         ax.set_title(name)
         if j in (8, 9):
-            rows.append((name, '—', '—', 'Deterministic phase cycle'))
+            rows.append((name, 'Deterministic phase cycle', 'Deterministic phase cycle', '—'))
         else:
             scores = [stationarity(row[:, j], name) for row in x
                       if np.ptp(row[:, j]) > 1e-12]
             k = sum(r['kpss_p'] < .05 for r in scores)
             a = sum(r['adf_p'] < .05 for r in scores)
-            verdict = ('KPSS rejects level stationarity in at least one rollout' if k else
-                       'No KPSS rejection' if scores else 'No nonconstant records')
-            rows.append((name, f'{a}/{len(scores)}', f'{k}/{len(scores)}', verdict))
+            n = len(scores)
+            if not n:
+                rows.append((name, 'No nonconstant records', 'No nonconstant records', '—'))
+                continue
+            both = sum(r['adf_p'] < .05 and r['kpss_p'] >= .05 for r in scores)
+            rows.append((name, f'{a}/{n} reject a unit root',
+                         f'{k}/{n} reject level stationarity',
+                         f'{both}/{n} support level stationarity'))
+            if a == n:
+                adf_all.append(name)
+            if k:
+                kpss_any.append(name)
     axes.flat[-1].axis('off')
     axes.flat[0].legend(frameon=False, fontsize=8, loc='best')
     for j in (8, 9, 10):
         axes.flat[j].set_xlabel('Elapsed time [day]')
-    rejected = [name for name, _, _, result in rows if result.startswith('KPSS rejects')]
-    result = ('KPSS rejects level stationarity in at least one rollout for ' +
-              ', '.join(rejected) + '.' if rejected else
-              'KPSS gives no rejections for the observed stochastic features.')
+    adf_result = ('ADF rejects a unit root in every rollout for ' + ', '.join(adf_all) + '.'
+                  if adf_all else 'No stochastic feature rejects a unit root in every rollout.')
+    kpss_result = ('KPSS rejects level stationarity in at least one rollout for ' +
+                   ', '.join(kpss_any) + '.' if kpss_any else
+                   'KPSS gives no rejections for the observed stochastic features.')
     finish(fig, out, 'cost_feature_moments',
            'Show the across-rollout mean and spread for every candidate at each forecast day.',
-           result + ' The phase coordinates cycle by construction.')
+           f'{adf_result} {kpss_result} The phase coordinates cycle by construction.')
     return rows
 
 
@@ -139,27 +152,48 @@ def forecast_validation(test, baseline, out):
 
 
 @plt.rc_context(FIGURE_STYLE)
-def annual_cost(years, out):
-    fig, axes = plt.subplots(1, len(years), figsize=(10.7, 3.6), sharex=True, sharey=True,
-                             squeeze=False)
-    for ax, year in zip(axes[0], years):
-        day = year['days']
-        ax.plot(day, year['actual'], color=GREEN, label='Realized')
-        ax.plot(day, year['predicted'], color=BLUE, ls='--', label='Rolling forecasts')
-        if year['first_exit'] is not None:
-            ax.axvline(year['first_exit'], color=RED, lw=.8, label='First exit')
-        ax.set(title=f'Seed {year["seed"]}', xlabel='Elapsed time [day]')
-    axes[0,0].set_ylabel('Cumulative Δv [m/s]')
-    axes[0,0].legend(frameon=False, fontsize=8)
+def annual_cost(years, test, limits, out):
+    fig, (position, velocity, cost) = plt.subplots(3, 1, figsize=(9, 7.4), sharex=True)
+    seeds = {int(record['seed']): record for record in test}
+    peak_values = []
+    for year, color in zip(years, plt.cm.viridis(np.linspace(.1, .77, len(years)))):
+        day, seed = year['days'], year['seed']
+        record = seeds[seed]
+        peaks = record['corridor_peaks']
+        peak_values.append(peaks.max(axis=0))
+        for j, ax in enumerate((position, velocity)):
+            ax.stairs(peaks[:, j], record['corridor_edges'], baseline=None,
+                      color=color, lw=.9, label=f'Seed {seed}')
+            if year['first_exit'] is not None:
+                ax.axvline(year['first_exit'], color=color, lw=.7, ls=':')
+        cost.plot(day, year['actual'], color=color)
+        cost.plot(day, year['predicted'], color=color, ls='--')
+    for ax, limit, label, unit in zip((position, velocity), limits,
+                                    ('Position departure', 'Velocity departure'), ('km', 'm/s')):
+        ax.axhline(limit, color=RED, lw=1., ls='--')
+        ax.set(ylabel=f'{label} [{unit}]', ylim=(0, max(1.12*limit, ax.get_ylim()[1])))
+        ax.annotate(f'{limit:g} {unit} limit', (1, limit), xycoords=('axes fraction', 'data'),
+                    xytext=(-4, 4), textcoords='offset points', ha='right', color=RED, fontsize=8)
+    position.legend(frameon=False, fontsize=8, ncol=len(years), loc='lower left',
+                    bbox_to_anchor=(0, 1.01))
+    position.set_title('Controlled NRHO departure · daily peaks over the full year', pad=25)
+    cost.set(xlabel='Elapsed time [day]', ylabel='Cumulative Δv [m/s]',
+             xlim=(0, years[0]['days'][-1]))
+    cost.plot([], [], color='.3', label='Realized Δv')
+    cost.plot([], [], color='.3', ls='--', label='Rolling forecast')
+    cost.legend(frameon=False, fontsize=8, loc='upper left')
     errors = [abs(y['actual'][-1]-y['predicted'][-1]) for y in years]
     inside = sum(y['first_exit'] is None for y in years)
+    peak_pos, peak_vel = np.max(peak_values, axis=0)
     finish(fig, out, 'annual_rolling_cost',
-           'Accumulate forecasts only at nonoverlapping origins, using a separate model for a final short window.',
-           f'The mean absolute annual cost error is {np.mean(errors):.3f} m/s. '
-           f'{inside} of {len(years)} simulated rollouts stay inside both sampled limits.')
+           'Show the daily peaks of the simulated position and velocity departures and the cumulative Δv on a common year-long axis.',
+           f'{inside} of {len(years)} controlled rollouts stay inside both sampled limits. The largest '
+           f'departures are {peak_pos:.2f} km and {peak_vel:.4f} m/s. Mean absolute annual Δv error '
+           f'is {np.mean(errors):.3f} m/s.')
     return [(y['seed'], f'{y["actual"][-1]:.3f}', f'{y["predicted"][-1]:.3f}',
+             f'{p[0]:.2f}', f'{p[1]:.4f}',
              'Stayed inside' if y['first_exit'] is None else f'{y["first_exit"]:.1f} day exit')
-            for y in years]
+            for y,p in zip(years, peak_values)]
 
 
 @plt.rc_context(FIGURE_STYLE)

@@ -217,3 +217,15 @@ def test_annual_backtest_covers_full_year_including_partial_window():
     assert result['final_window'] == 5.25
     assert result['actual'][-1] == 366.
     assert result['first_exit'] is None
+
+
+
+def test_daily_corridor_peaks_include_subday_and_terminal_samples():
+    from halo_tracking.cost_forecast import daily_corridor_peaks
+
+    times = np.array([0., .2, .9, 1., 1.5, 1.25+1., 2.25])
+    position = np.array([0., 11., 1., 2., 3., 4., 13.])
+    velocity = np.array([0., .01, .02, .10, .03, .04, .12])
+    edges, peaks = daily_corridor_peaks(times, position, velocity, 2.25)
+    np.testing.assert_allclose(edges, [0., 1., 2., 2.25])
+    np.testing.assert_allclose(peaks, [[11., .02], [3., .10], [13., .12]])

@@ -50,13 +50,31 @@ def _rollout(request):
     pos = np.linalg.norm(result['output'][:, :3], axis=1)
     vel = np.linalg.norm(result['output'][:, 3:], axis=1)
     bad = ((pos > settings['position_limit_km']) | (vel > settings['velocity_limit_m_s']))
+    corridor_edges, corridor_peaks = daily_corridor_peaks(result['day'], pos, vel, duration)
     # At year end include the last evaluated sample when checking the corridor.
     tmp = target.with_suffix('.tmp')
     with tmp.open('wb') as f:
         np.savez_compressed(f, seed=seed, duration=duration, x=features, start=sample_day,
                             burn_day=impulse_days, cumulative=cumulative,
-                            exit_samples=result['day'][bad])
+                            exit_samples=result['day'][bad],
+                            corridor_edges=corridor_edges, corridor_peaks=corridor_peaks)
     tmp.replace(target)
+
+
+def daily_corridor_peaks(day, position, velocity, duration):
+    """Retain each bin's peak from the complete sampled path, including year end."""
+    edges = np.r_[np.arange(0., duration), duration]
+    bins = np.minimum(np.searchsorted(edges, day, side='right')-1, len(edges)-2)
+    peaks = np.full((len(edges)-1, 2), -np.inf)
+    np.maximum.at(peaks, bins, np.column_stack((position, velocity)))
+    if not np.isfinite(peaks).all():
+        raise ValueError('A corridor time bin contains no propagated samples')
+    return edges, peaks
+
+
+def _has_corridor_peaks(path):
+    with np.load(path, allow_pickle=False) as data:
+        return 'corridor_edges' in data and 'corridor_peaks' in data
 
 
 def generate_rollouts(root, gains, output):
@@ -79,7 +97,7 @@ def generate_rollouts(root, gains, output):
             seed = {'training': 31000, 'validation': 32000, 'test': 33000}[split]+index
             target = output/f'{split}_{seed}_{duration:g}.npz'
             paths[split].append(target)
-            if not target.exists():
+            if not target.exists() or (split == 'test' and not _has_corridor_peaks(target)):
                 requests.append((root, gains, seed, duration, target))
     if requests:
         workers = min(8, len(requests), len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity')
