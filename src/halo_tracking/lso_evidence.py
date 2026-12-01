@@ -266,46 +266,66 @@ def gain_sensitivities(global_fit, periodic_fit, out):
 
 
 @plt.rc_context(FIGURE_STYLE)
-def residual_example(report, alpha, out, *, show_caption=True):
-    """Focus the two residual tests on the same prespecified predictor coordinate."""
-    c = LSO1_DECLINATION
+def residual_by_telescope(report, alpha, out):
+    """Show both angle channels per telescope using the global screening limits."""
     lags = report['lags']
     lag = np.arange(1, lags+1)
     delay = np.arange(1, lags+2)
-    fig, (a, b) = plt.subplots(1, 2, figsize=(9, 3.5), sharey=True)
     acf_bounds, ccf_bounds = correlation_bounds(report, alpha)
     level = f'{100*(1-alpha):g}%'
-    band = acf_bounds[:, c]
-    acf = report['acf'][:, c]
-    a.fill_between(lag, -band, band, color='.9', label=f'{level} pointwise band')
-    a.vlines(lag, 0, acf, color=BLUE)
-    a.plot(lag, acf, '.', color=BLUE)
-    outside = abs(acf) > band
-    a.scatter(lag[outside], acf[outside], s=40, facecolors='none', edgecolors=RED, zorder=4)
-    a.legend(frameon=False, fontsize=8, loc='lower left')
-    # All three commands share the same observed pairs in this experiment.
-    band = ccf_bounds[:, c, 0]
-    b.fill_between(delay, -band, band, color='.9', label=f'{level} simultaneous limit')
-    for j, (axis, color) in enumerate(zip('XYZ', (BLUE, GREEN, RED))):
-        x = delay+.16*(j-1)
-        values = report['ccf'][:, c, j]
-        b.vlines(x, 0, values, color=color)
-        b.plot(x, values, '.', color=color, label=axis)
-        outside_ccf = abs(values) > ccf_bounds[:, c, j]
-        b.scatter(x[outside_ccf], values[outside_ccf], s=40, facecolors='none',
-                  edgecolors=RED, zorder=4)
-    for ax in (a, b):
-        ax.axhline(0, color='.6', lw=.8)
-    acf_count = np.count_nonzero(outside)
-    ccf_count = np.count_nonzero(abs(report['ccf'][:, c, :]) > ccf_bounds[:, c, :])
-    a.set(title=f'H · Angle error vs. earlier angle error\nOutside pointwise band: {acf_count}',
-          xlabel='Time between angle errors [samples]', ylabel='Correlation')
-    b.set(title=f'G · Angle error vs. earlier burn command\nOutside simultaneous limit: {ccf_count}',
-          xlabel='Time from burn command to angle error [samples]')
-    b.legend(frameon=False, ncol=2, fontsize=8, loc='lower left')
-    fig.suptitle('One-step angle prediction errors at lunar telescope 1')
-    finish(fig, out, 'heldout_residual_example',
-           'Read the noise-path and burn-path residual checks on the same correlation scale.',
-           'Rings mark crossings in the worked coordinate. The table applies the model-wide '
-           'maximum CCF test for G and the Holm-adjusted Ljung–Box test for H.',
-           show_caption=show_caption)
+    acf_crossings = abs(report['acf']) > acf_bounds
+    ccf_crossings = abs(report['ccf']) > ccf_bounds
+    adjusted = report['ljung_box_holm_p']
+    limit = 1.08*max(np.nanmax(abs(values), initial=.1)
+                     for values in (report['acf'], report['ccf'], acf_bounds, ccf_bounds))
+    rows = []
+    for site in range(report['acf'].shape[1] // 2):
+        telescope = site + 1
+        fig, axes = plt.subplots(2, 2, figsize=(9.6, 5.6), sharex='col', sharey=True)
+        fig.suptitle(f'Lunar telescope {telescope} · One-step angle prediction errors')
+        for angle, (left, right) in enumerate(axes):
+            channel = 2*site + angle
+            name = ('Right ascension', 'Declination')[angle]
+            acf = report['acf'][:, channel]
+            band = acf_bounds[:, channel]
+            left.fill_between(lag, -band, band, color='.9', label=f'{level} pointwise band')
+            left.vlines(lag, 0, acf, color=BLUE)
+            left.plot(lag, acf, 'o', color=BLUE, ms=3)
+            outside = acf_crossings[:, channel]
+            left.scatter(lag[outside], acf[outside], s=36, facecolors='none',
+                         edgecolors=RED, zorder=4)
+
+            # The three burn axes share the same observed pairs in this experiment.
+            band = ccf_bounds[:, channel, 0]
+            right.fill_between(delay, -band, band, color='.9',
+                               label=f'{level} simultaneous limit')
+            for j, (axis, color, marker) in enumerate(zip('xyz', (BLUE, GREEN, RED), 'os^')):
+                x = delay + .16*(j-1)
+                values = report['ccf'][:, channel, j]
+                right.vlines(x, 0, values, color=color)
+                right.plot(x, values, marker, color=color, ms=3, label=f'{axis} burn')
+                outside = ccf_crossings[:, channel, j]
+                right.scatter(x[outside], values[outside], s=36, facecolors='none',
+                              edgecolors=RED, zorder=4)
+            for ax in (left, right):
+                ax.axhline(0, color='.6', lw=.8)
+            left.set_ylabel(f'{name}\nCorrelation')
+        axes[0, 0].set_title('H · Error vs. earlier error')
+        axes[0, 1].set_title('G · Error vs. earlier burn command')
+        axes[0, 0].set_ylim(-limit, limit)
+        axes[1, 0].set_xlabel('Time between angle errors [samples]')
+        axes[1, 1].set_xlabel('Time from burn to angle error [samples]')
+        acf_handles, acf_labels = axes[0, 0].get_legend_handles_labels()
+        ccf_handles, ccf_labels = axes[0, 1].get_legend_handles_labels()
+        fig.legend(acf_handles + ccf_handles, acf_labels + ccf_labels,
+                   loc='upper center', bbox_to_anchor=(.5, .92),
+                   frameon=False, ncol=5, fontsize=8)
+        fig.tight_layout(rect=(0, 0, 1, .88))
+        finish(fig, out, f'heldout_residual_telescope_{telescope}', apply_layout=False)
+
+        channels = slice(2*site, 2*telescope)
+        rows.append((telescope, np.count_nonzero(ccf_crossings[:, channels]),
+                     np.count_nonzero(acf_crossings[:, channels]),
+                     np.count_nonzero(adjusted[:, channels] < alpha),
+                     np.count_nonzero(np.isfinite(adjusted[:, channels]))))
+    return rows

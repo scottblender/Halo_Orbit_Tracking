@@ -262,11 +262,18 @@ display(Markdown(
 ))
 '''),
 ("md", r'''
-### LSO angle predictor — do the G and H checks pass?
+### Telescope angle predictor — do the G and H checks pass?
 
-**Purpose.** Validate the one-step telescope-angle predictor. The state-transition matrices vary around the orbit, and the fitted actuator gains stay fixed.
+| Quantity | One-step telescope-angle predictor | Five-day burn-budget forecast |
+| --- | --- | --- |
+| Known information | Previous position and velocity estimate, known burn command, and the orbit phase and telescope geometry at the measurement time | Current estimated position and velocity deviations from the planned orbit, their uncertainty, and orbital phase |
+| Prediction | The next right ascension and declination measured by each telescope | Total commanded velocity change over the next five days |
+| Role of uncertainty | The predicted covariance describes the uncertainty in the angle prediction together with the sensor noise model. It sets the scale for the error and the weight given to measurements in the state update. | Position and velocity uncertainty enter directly as regression features. |
+| Error checked | Measured angle minus predicted angle, standardized by its predicted uncertainty | Actual burn total minus forecast burn total |
 
-**Reason.** In independent test simulations, randomly commanded burns drive the spacecraft. The angle predictor propagates an internal state estimate. Its error is the measured angle minus the predicted angle, standardized by the predicted uncertainty. The $G$ test checks whether that error tracks earlier burn commands, accounting for the scan across axes, channels, and lags. The $H$ test checks whether angle errors track their own past using Holm-adjusted Ljung–Box tests. The figure shows declination, one of the two angles measured by lunar telescope 1. The table covers all angle channels.
+**How the two models connect.** The navigation filter uses telescope measurements to update the spacecraft’s estimated position, velocity, and uncertainty. The budget regression uses these quantities from navigation. The optical validation below uses separate test trajectories with randomized burn commands. It checks the one-step angle predictor used to calibrate the actuator gains.
+
+**How to read the plots.** Each telescope has two measured angles, one per row. On the right, the $G$ check looks for angle errors that still track earlier burn commands after accounting for the estimated state. It screens all burn axes, angles, and delays together. On the left, the $H$ check looks for angle errors that track their own past. Rings mark individual band crossings. The adjusted Ljung–Box test evaluates serial dependence across lags and adjusts across eligible records for all telescopes. One sample is the time between adjacent prediction epochs.
 '''),
 ("code", r'''
 from halo_tracking import lso_diagnostics as ld
@@ -276,21 +283,19 @@ optical_test = optical['test']
 innovations = sk.predict(orbit, optical_test, gains)['standardized']
 report = ld.residual_report(innovations, optical_test.u, orbit.settings['residual_lags'])
 alpha = orbit.settings['alpha']
-evidence.residual_example(report, alpha, OUT/'figures', show_caption=False)
-acf_limit, ccf_limit = ld.correlation_bounds(report, alpha)
-ccf_crossings = np.count_nonzero(np.abs(report['ccf']) > ccf_limit)
-acf_crossings = np.count_nonzero(np.abs(report['acf']) > acf_limit)
-p_value = report['ccf_global_p']
-g_text = f'{p_value:.3g}' if p_value is not None else 'Unavailable'
-rejected = np.count_nonzero(report['ljung_box_holm_p'] < alpha)
-eligible = report['eligible_whiteness_tests']
-table(['G: CCF crossings', 'G: global CCF p', 'H: pointwise ACF crossings',
+rows = evidence.residual_by_telescope(report, alpha, OUT/'figures')
+table(['Lunar telescope', 'G: burn–error crossings', 'H: pointwise error crossings',
        'H: adjusted Ljung–Box rejections'],
-      [(ccf_crossings, g_text, acf_crossings, f'{rejected}/{eligible}')])
+      [(site, g, h, f'{rejected}/{eligible}') for site, g, h, rejected, eligible in rows])
+p_value = report['ccf_global_p']
+g_text = f'{p_value:.3g}' if p_value is not None else 'unavailable'
+rejected = sum(row[3] for row in rows)
+eligible = sum(row[4] for row in rows)
 display(Markdown(
-    f"**Answer.** The global burn–angle error correlation test gives **p = {g_text}**. "
+    f"**Answer.** Across all telescopes, the burn–angle error test gives **p = {g_text}**. "
     f"The adjusted angle error autocorrelation tests reject **{rejected} of {eligible}** "
-    f"eligible records at the {alpha:.0%} level."
+    f"eligible records at the {alpha:.0%} level. "
+    f"One prediction sample is **{orbit.dt_s / 3600:.2f} hours**."
 ))
 '''),
 ("md", r'''
