@@ -8,7 +8,7 @@ from . import cost_forecast as cf
 from .lso_course_plots import FIGURE_STYLE
 from .lso_diagnostics import pooled_acf
 from .lso_report_plots import BLUE, GREEN, RED, finish
-from .stationkeeping_diagnostics import acov, holm, stationarity, welch_bundle
+from .stationkeeping_diagnostics import acov, holm, segment_stats, stationarity, welch_bundle
 
 
 @plt.rc_context(FIGURE_STYLE)
@@ -49,6 +49,53 @@ def feature_moments(records, out):
     fig.supxlabel('Elapsed time [days]', fontsize=10)
     finish(fig, out, 'cost_feature_moments')
     return rows
+
+
+@plt.rc_context(FIGURE_STYLE)
+def feature_segment_moments(records, out):
+    """Show the four segment estimates behind the mean and variance flags."""
+    x = np.stack([r['x'] for r in records])
+    order = (6, 7, 8, 9, *range(6), 10)
+    stats = [[segment_stats(row[:, j]) for row in x] for j in order]
+    segments = np.arange(1, 5)
+    colors = plt.cm.viridis(np.linspace(.05, .75, len(records)))
+    for moment, label in (('mu', 'Mean'), ('var', 'Variance')):
+        fig, axes = plt.subplots(4, 3, figsize=(10.5, 8.1))
+        for ax, j, feature_stats in zip(axes.flat, order, stats):
+            ax.set_title(cf.FEATURES[j])
+            ax.set(xticks=segments, xlim=(.75, 4.25))
+            phase = j in (8, 9)
+            if not phase:
+                ax.axhspan(-1, 1, color='.9')
+            for record, st, color in zip(records, feature_stats, colors):
+                values = st[moment]
+                if phase:
+                    curve = values
+                else:
+                    band = 1.96*st[f'se_{moment}']
+                    if band <= 0:
+                        continue
+                    curve = (values-values.mean())/band
+                ax.plot(segments, curve, '.-', color=color, lw=.9,
+                        label=str(int(record['seed'])))
+                if not phase:
+                    flagged = abs(curve) > 1
+                    ax.scatter(segments[flagged], curve[flagged], s=28, facecolors='none',
+                               edgecolors=RED, linewidths=.8, zorder=3)
+            if phase:
+                ax.set_ylabel('Raw · untested', fontsize=8)
+            else:
+                ax.axhline(0, color='.55', lw=.6)
+        for ax in axes.flat[:8]:
+            ax.tick_params(labelbottom=False)
+        key = axes.flat[-1]
+        key.axis('off')
+        handles, labels = axes.flat[0].get_legend_handles_labels()
+        key.legend(handles, labels, title='Training seed', frameon=False,
+                   loc='center', fontsize=8, ncol=2)
+        fig.suptitle(f'Segment {label.lower()} · departure from record average in band units')
+        fig.supxlabel('Consecutive segment', fontsize=10)
+        finish(fig, out, f'cost_segment_{label.lower()}')
 
 
 @plt.rc_context(FIGURE_STYLE)

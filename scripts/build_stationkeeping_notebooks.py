@@ -112,7 +112,7 @@ table(['Significance level', 'Eligible records', 'Ljung–Box rejections'],
 
 **Purpose.** Determine whether a single wide-sense stationarity assumption fits the forecast inputs.
 
-**Reason.** The mean and ±1 SD band show how the training ensemble changes over elapsed time. The Studio 06 segment flags check changes in mean and variance within each rollout. The ACF shows which lags retain dependence.
+**Reason.** The mean and ±1 SD band show how the training ensemble changes over elapsed time. The Studio 06 plots show four consecutive segments for each rollout. Each point is the difference from that rollout’s average segment statistic, divided by the reference-band half-width. A red ring marks a crossing of the gray ±1 band. One or more crossings count as one flagged rollout in the table. Phase is shown in raw units because its cycle is deterministic. The ACF shows which lags retain dependence.
 
 ADF rejection is evidence against a unit root. KPSS rejection is evidence against level stationarity. Joint support requires ADF rejection and KPSS nonrejection on the same rollout. The phase terms follow a deterministic cycle.
 '''),
@@ -120,6 +120,7 @@ ADF rejection is evidence against a unit root. KPSS rejection is evidence agains
 rows = cr.feature_moments(records['training'], OUT/'figures')
 table(['Forecast feature','ADF conclusion','KPSS conclusion','Joint reading',
        'Mean flag','Variance flag'], rows)
+cr.feature_segment_moments(records['training'], OUT/'figures')
 rho = cr.feature_acfs(records['training'], OUT/'figures')
 table(['Five-day ACF', 'Position uncertainty', 'Velocity uncertainty'],
       [('Training rollouts', f'{rho[4, 6]:.2f}', f'{rho[4, 7]:.2f}')])
@@ -141,22 +142,22 @@ cr.spectral_screen(records['training'], OUT/'figures')
 **Answer.** The dominant daily burn-cost peak is near **0.125 cycles/day**, or one cycle every eight days. Orbital phase and both uncertainty features have high coherence near that peak. None of the six departure components reaches the 0.8 screen. Recent burn cost shares many frequencies with the output because it comes from the same command sequence. Read these results as closed-loop associations under the tested guidance policy.
 '''),
 ("md", r'''
-## 2. Structure — what can this model represent?
+## 2. Structure — what goes into the budget forecast?
 
-**Purpose.** Choose a forward budget model and clarify whether its output can be inverted.
+**Purpose.** Define the calculation that turns the current navigation estimate into a budget.
 
-**Reason.** Orbital dynamics are nonlinear and their local response varies with phase. Phase lets the budget estimate depend on where the spacecraft is in the orbit. Position and velocity uncertainty enter as RMS measures $\sqrt{\mathrm{tr}(P_{\rm pos})}$ and $\sqrt{\mathrm{tr}(P_{\rm vel})}$.
+**Reason.** A spacecraft that is off the reference orbit may need a correction. Where it is in the orbit affects how that departure evolves. The regression uses uncertainty in the position and velocity estimates along with the departure and phase.
 
-**Answer.** Use a regression for total commanded cost $\sum_k\|\Delta\mathbf v_k\|$ within $[t,t+H)$. The scalar total has no unique inverse. Different departure states, burn timings, and burn directions can yield the same total.
+**Answer.** The model predicts one number, the total burn magnitude in the next window. For example, two burns of 0.02 and 0.03 m/s give a budget of 0.05 m/s. That total can also come from one 0.05 m/s burn, so it cannot identify the burn sequence.
 '''),
 ("md", r'''
-## 3. Orders — which feature sets test the value of burn history?
+## 3. Orders — does recent burn cost add useful information?
 
-**Purpose.** Test whether burn history improves the budget forecast beyond the current inputs.
+**Purpose.** Decide which forecast inputs deserve a fitted coefficient.
 
-**Reason.** Compare the constant budget, departure, departure plus phase, all current inputs, and all current inputs plus the preceding five days of burn cost. Each added feature raises the regression order.
+**Reason.** Start with a constant budget and add the departure, phase, and uncertainty terms in stages. In this regression, order means how many terms are fitted. The two largest candidates use the same current inputs. The larger candidate adds one term for the total Δv commanded over the previous five days.
 
-**Answer.** Carry these five candidate orders into estimation. The two largest orders differ by a single burn-history term, which isolates the test of that history summary.
+**Answer.** Compare these two candidates on the same validation windows. Their difference measures the predictive value of that one history term. Step 4 makes the selection.
 '''),
 ("md", r'''
 ## 4. Estimate — which operational lag and feature set are supported?
@@ -230,7 +231,7 @@ table(['Significance level', 'Eligible years', 'Ljung–Box rejections'],
       [('5%', eligible, rejected)])
 '''),
 ("md", r'''
-**Answer.** Two of three held-out years retain serial dependence in the budget forecast errors.
+**Answer.** Years 1 and 3 show serial dependence in their five-day budget forecast errors. At 10 days, errors tend to swing in opposite directions. At 20 days, the errors in Years 1 and 3 tend to move in the same direction. The p-values test the set of lags for each year. These are patterns in forecast error after fitting.
 '''),
 ("md", r'''
 ## 6. Use the model — does station-keeping hold the corridor, and what is the annual cost?
