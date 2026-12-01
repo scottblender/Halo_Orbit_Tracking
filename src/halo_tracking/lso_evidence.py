@@ -266,7 +266,7 @@ def gain_sensitivities(global_fit, periodic_fit, out):
 
 
 @plt.rc_context(FIGURE_STYLE)
-def residual_example(report, alpha, out):
+def residual_example(report, alpha, out, *, show_caption=True):
     """Focus the two residual tests on the same prespecified predictor coordinate."""
     c = LSO1_DECLINATION
     lags = report['lags']
@@ -307,4 +307,5 @@ def residual_example(report, alpha, out):
     finish(fig, out, 'heldout_residual_example',
            'Read the noise-path and burn-path residual checks on the same correlation scale.',
            'Rings mark crossings in the worked coordinate. The table applies the model-wide '
-           'maximum CCF test for G and the Holm-adjusted Ljung–Box test for H.')
+           'maximum CCF test for G and the Holm-adjusted Ljung–Box test for H.',
+           show_caption=show_caption)

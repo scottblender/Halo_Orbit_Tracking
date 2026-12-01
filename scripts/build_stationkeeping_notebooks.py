@@ -219,7 +219,7 @@ cr.forecast_validation(test, OUT/'figures')
 ("md", r'''
 ### Δv regression — do the inputs still track forecast errors?
 
-**Purpose.** Use the G-style input–residual CCF to assess the fitted relationship between the forecast features and future Δv.
+**Purpose.** Use the G-style input–residual CCF to assess the fitted relationship between future Δv and the forecast features: estimated position and velocity departure, navigation uncertainty, and orbital phase. The history candidate is included in the CCF as a diagnostic.
 
 **Reason.** The input–cost CCF shows the original associations. The input–residual CCF shows what remains after fitting. Positive lead places the input first. The daily targets overlap, so the CCF peaks are descriptive.
 '''),
@@ -235,7 +235,7 @@ table(['Feature', 'Peak cost lead [day]', 'Cost CCF', 'Peak error lead [day]', '
 
 **Purpose.** Check for serial correlation in held-out five-day budget forecast errors.
 
-**Reason.** Ljung–Box tests the errors on nonoverlapping five-day windows within each independent rollout. Each rollout spans one simulated year. The budget regression predicts a five-day total and has no fitted noise model $H$.
+**Reason.** Ljung–Box tests the errors on nonoverlapping five-day windows within each independent rollout. Each rollout spans one simulated year. The budget regression predicts a five-day total and has no fitted noise model $H$. This whiteness check uses the Δv errors from the model fitted to departure, uncertainty, and phase.
 '''),
 ("code", r'''
 rejected, eligible = cr.budget_error_whiteness(test, selected['horizon'])
@@ -249,15 +249,17 @@ print(f'Adjusted Ljung–Box at 5%: {rejected} of {eligible} independent rollout
 
 **Purpose.** Validate the periodic-STM angle predictor used to fit the actuator gains.
 
-**Reason.** Use independent optical test trajectories with randomly commanded burns. The residual is the observed LSO angle minus its one-step prediction, standardized by the predicted innovation covariance. Check $G$ with the burn–innovation CCF. The global CCF p-value accounts for the scan over command axes, angle channels, and lags. Check $H$ with the innovation ACF using Holm-adjusted Ljung–Box tests on eligible contiguous records. These tests apply to the calibration predictor. The long-horizon controller uses extended navigation.
+**Reason.** Use independent optical test trajectories with randomly commanded burns. The residual is the observed LSO angle minus its one-step prediction, standardized by the predicted innovation covariance. Check $G$ with the burn–innovation CCF. The global CCF p-value accounts for the scan over command axes, angle channels, and lags. Check $H$ with the innovation ACF using Holm-adjusted Ljung–Box tests on eligible contiguous records. These tests apply to the calibration predictor. The long-horizon controller uses extended navigation. The figure uses LSO 1 declination as a worked example. The table summarizes the checks across the measured channels.
 '''),
 ("code", r'''
 from halo_tracking import lso_diagnostics as ld
+from halo_tracking import lso_evidence as evidence
 
 optical_test = optical['test']
 innovations = sk.predict(orbit, optical_test, gains)['standardized']
 report = ld.residual_report(innovations, optical_test.u, orbit.settings['residual_lags'])
 alpha = orbit.settings['alpha']
+evidence.residual_example(report, alpha, OUT/'figures', show_caption=False)
 acf_limit, ccf_limit = ld.correlation_bounds(report, alpha)
 ccf_crossings = np.count_nonzero(np.abs(report['ccf']) > ccf_limit)
 acf_crossings = np.count_nonzero(np.abs(report['acf']) > acf_limit)
