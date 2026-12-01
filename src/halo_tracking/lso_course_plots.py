@@ -27,6 +27,45 @@ def longest_bounds(angles):
 
 
 @plt.rc_context(FIGURE_STYLE)
+def raw_angle_overview(orbit, training, out):
+    """Show measured angles and across-run moments at matched observation times."""
+    angles = training.angles
+    day = np.arange(angles.shape[1])*orbit.dt_s/86400
+    count = np.isfinite(angles).sum(axis=0)
+    means = np.full(count.shape, np.nan)
+    ra = angles[..., 0]
+    means[..., 0] = np.where(
+        count[..., 0] > 0, np.arctan2(np.nansum(np.sin(ra), axis=0),
+                                     np.nansum(np.cos(ra), axis=0)), np.nan)
+    np.divide(np.nansum(angles[..., 1], axis=0), count[..., 1],
+              out=means[..., 1], where=count[..., 1] > 0)
+    deviations = angles - means
+    deviations[..., 0] = (deviations[..., 0] + np.pi) % (2*np.pi) - np.pi
+    variance = np.divide(np.nansum(np.rad2deg(deviations)**2, axis=0)*3600**2,
+                         count-1, out=np.full(means.shape, np.nan), where=count > 1)
+
+    series = (np.rad2deg(angles[0]), np.rad2deg(means), variance)
+    titles = (f'Measured angles · training run {training.seeds[0]}',
+              f'Angle mean and variance across {len(angles)} training runs')
+    for group, title, file in ((series[:1], titles[0], 'raw_telescope_angles'),
+                               (series[1:], titles[1], 'raw_telescope_angle_moments')):
+        labels = ('Angle [deg]',) if len(group) == 1 else ('Mean [deg]', 'Variance [arcsec²]')
+        fig, axes = plt.subplots(2*len(group), angles.shape[2],
+                                figsize=(10.5, 2.1*len(group)*2), sharex=True, squeeze=False)
+        for row, (values, label) in enumerate(zip(group, labels)):
+            for angle, name in enumerate(ANGLE_NAMES):
+                for site, ax in enumerate(axes[2*row + angle]):
+                    ax.plot(day, values[:, site, angle], '.', color=COLORS[angle], ms=3)
+                axes[2*row + angle, 0].set_ylabel(f'{name}\n{label}')
+        for site, ax in enumerate(axes[0], start=1):
+            ax.set_title(f'Lunar telescope {site}')
+        for ax in axes[-1]:
+            ax.set_xlabel('Elapsed time [days]')
+        fig.suptitle(title)
+        finish(fig, out, file)
+
+
+@plt.rc_context(FIGURE_STYLE)
 def ensemble_moments(orbit, offsets, split, out):
     day = np.arange(offsets.shape[1])*orbit.dt_s/86400
     fig, axes = plt.subplots(4, 3, figsize=(12, 9), sharex=True)

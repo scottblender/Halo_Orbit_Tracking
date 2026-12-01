@@ -31,12 +31,17 @@ def table(headers, rows):
                      '\n'.join('| '+' | '.join(map(str, row))+' |' for row in rows)))
 '''
 
-ROLLOUTS = r'''
+OPTICAL_DATA = r'''
 orbit, optical = sk.restore_study(ROOT, OUT/'data')
+'''
+
+GENERATE_ROLLOUTS = r'''
 gains = sk.fit_greybox(orbit, optical['training'])['gains']
 records = cf.generate_rollouts(ROOT, gains, OUT/'cost_rollouts')
 
 '''
+
+ROLLOUTS = OPTICAL_DATA.rstrip()+'\n'+GENERATE_ROLLOUTS.lstrip()
 
 INTRO = [
 ("md", r'''
@@ -68,7 +73,19 @@ table(['Largest one-orbit multiplier'], [(f'{radius:.2f}',)])
 ("md", r'''
 **Answer.** The uncontrolled trajectory crosses both corridor limits. The largest one-orbit multiplier exceeds 1, so the reference orbit is locally unstable.
 
-## 1. Experiment — what are the inputs and output?
+## 1. Experiment — what do the telescopes observe?
+
+Each simulated lunar telescope records **right ascension** and **declination**, two angles that locate the spacecraft on its sky. The first figure shows the raw measurements from the first training run. Each dot is one recorded angle. Gaps mark times when the spacecraft was outside the telescope's usable view.
+
+The second figure shows the mean and sample variance of the measured angles across the training runs at each observation time. The mean traces the changing viewing geometry. The variance shows how much the measured angles differ across runs, including both trajectory differences and sensor noise. Each variance point requires at least two visible runs. Right ascension wraps at the angle boundary, so its mean and deviations account for that wrap.
+'''),
+("code", OPTICAL_DATA.strip()+'\n\n'+r'''
+from halo_tracking.lso_course_plots import raw_angle_overview
+
+raw_angle_overview(orbit, optical['training'], OUT/'figures')
+'''.strip()),
+("md", r'''
+### Which measurements become forecast inputs?
 
 **Purpose.** Define what the model knows at each forecast date and what it predicts.
 
@@ -76,7 +93,7 @@ table(['Largest one-orbit multiplier'], [(f'{radius:.2f}',)])
 
 The **forecast horizon** is the forward budget window. We compare 5, 10, and 15 days with daily forecast updates and one fixed guidance policy.
 '''),
-("code", ROLLOUTS.strip()+'\n\n'+ r'''
+("code", GENERATE_ROLLOUTS.strip()+'\n\n'+ r'''
 cr.forecast_diagram(OUT/'figures')
 table(['Split','Independent rollouts','Days per rollout','Seed range'],
       [(split, len(group), f"{float(group[0]['duration']):g}",
