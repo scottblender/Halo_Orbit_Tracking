@@ -19,7 +19,6 @@ def feature_moments(records, out):
     fig, axes = plt.subplots(4, 3, figsize=(11, 8.8), sharex=True)
     rows = []
     order = (6, 7, 8, 9, *range(6), 10)
-    adf_all, kpss_any = [], []
     for ax, j in zip(axes.flat, order):
         name = cf.FEATURES[j]
         ax.plot(time, mean[:, j], color=BLUE, label='Mean')
@@ -43,22 +42,12 @@ def feature_moments(records, out):
                          f'{both}/{n} support level stationarity',
                          f'{sum(r["mean_flags"] > 0 for r in scores)}/{n}',
                          f'{sum(r["variance_flags"] > 0 for r in scores)}/{n}'))
-            if a == n:
-                adf_all.append(name)
-            if k:
-                kpss_any.append(name)
     axes.flat[-1].axis('off')
     axes.flat[0].legend(frameon=False, fontsize=8, loc='best')
-    for j in (8, 9, 10):
-        axes.flat[j].set_xlabel('Elapsed time [day]')
-    adf_result = ('ADF rejects a unit root in every rollout for ' + ', '.join(adf_all) + '.'
-                  if adf_all else 'No stochastic feature rejects a unit root in every rollout.')
-    kpss_result = ('KPSS rejects level stationarity in at least one rollout for ' +
-                   ', '.join(kpss_any) + '.' if kpss_any else
-                   'KPSS gives no rejections for the observed stochastic features.')
-    finish(fig, out, 'cost_feature_moments',
-           'Show the across-rollout mean and spread for every candidate at each forecast day.',
-           f'{adf_result} {kpss_result} The phase coordinates cycle by construction.')
+    for ax in (axes[3, 0], axes[3, 1], axes[2, 2]):
+        ax.tick_params(labelbottom=True)
+    fig.supxlabel('Elapsed time [days]', fontsize=10)
+    finish(fig, out, 'cost_feature_moments')
     return rows
 
 
@@ -78,12 +67,9 @@ def feature_acfs(records, out):
         ax.set_ylabel('ACF')
     for ax in (axes[3, 0], axes[3, 1], axes[2, 2]):
         ax.tick_params(labelbottom=True)
-        ax.set_xlabel('Lag [days]')
-    finish(fig, out, 'cost_feature_acfs',
-           'Compare persistence at the same candidate lags used for the budget windows.',
-           f'At a five-day lag, position-uncertainty ACF is {rho[4, 6]:.2f} and '
-           f'velocity-uncertainty ACF is {rho[4, 7]:.2f}. Phase cycles by construction. '
-           'The curves summarize within-rollout pairs. The next step selects lag using forecast error.')
+    fig.supxlabel('Lag [days]', fontsize=10)
+    finish(fig, out, 'cost_feature_acfs')
+    return rho
 
 
 @plt.rc_context(FIGURE_STYLE)
@@ -117,14 +103,7 @@ def spectral_screen(records, out):
                xticks=[0, 3, 7, 11, 15], xticklabels=[f'{f[i]:.2f}' for i in [0,3,7,11,15]],
                xlabel='Frequency [cycles/day]')
         fig.colorbar(im, ax=ax, shrink=.8, pad=.02)
-    counts = (coherence >= .8).sum(axis=1)
-    hits = ', '.join(f'{name} ({n})' for name,n in zip(cf.FEATURES, counts) if n)
-    finish(fig, out, 'cost_welch_screen',
-           'Compare each feature with executed daily burn cost, including days with zero cost.',
-           (f'Bins reaching the 0.8 screen: {hits}.' if hits else 'No feature reaches the 0.8 screen.') +
-           ' Gray FRF bins fall below the screen. Phase and uncertainty share power with burn cost near '
-           f'{f[np.argmax(normalized[0])]:.3f} cycles/day. Burn history shares the cadence of the same '
-           'command sequence, and its forecast value is tested separately in the order comparison.')
+    finish(fig, out, 'cost_welch_screen')
 
 
 @plt.rc_context(FIGURE_STYLE)
@@ -151,14 +130,7 @@ def causal_ccfs(training, test, horizon, out):
         ax.set_xlabel('Feature lead [days]')
     axes[2, 2].tick_params(labelbottom=True)
     axes[2, 2].set_xlabel('Feature lead [days]')
-    before = np.nanmax(abs(raw), axis=1)
-    after = np.nanmax(abs(residual), axis=1)
-    top, leftover = int(np.nanargmax(before)), int(np.nanargmax(after))
-    finish(fig, out, 'cost_input_residual_ccf',
-           f'Read each row at leads of 0–15 days for the {horizon}-day target. Every pair stays within its rollout.',
-           f'The largest input–cost association is {cf.FEATURES[top]} (|r|={before[top]:.2f}). '
-           f'The largest remaining input–error association is {cf.FEATURES[leftover]} '
-           f'(|r|={after[leftover]:.2f}). The windows overlap, so these are descriptive associations.')
+    finish(fig, out, 'cost_input_residual_ccf')
     return [(name, int(np.nanargmax(abs(r))), f'{r[np.nanargmax(abs(r))]:.2f}',
              int(np.nanargmax(abs(e))), f'{e[np.nanargmax(abs(e))]:.2f}')
             for name, r, e in zip(cf.FEATURES, raw, residual)
@@ -166,16 +138,12 @@ def causal_ccfs(training, test, horizon, out):
 
 
 @plt.rc_context(FIGURE_STYLE)
-def forecast_validation(test, baseline, out):
+def forecast_validation(test, out):
     actual = np.concatenate([r['actual'] for r in test])
     prediction = np.concatenate([r['predicted'] for r in test])
     outside = np.concatenate([r['outside'] for r in test])
-    interval = np.concatenate([r['interval'] for r in test])
-    errors = actual-prediction
-    ref_error = np.concatenate([r['actual']-r['predicted'] for r in baseline])
-    coverage = np.mean((actual >= interval[:,0]) & (actual <= interval[:,1]))
     fig, ax = plt.subplots(figsize=(6.5, 4.3))
-    lim = 1.03*max(actual.max(), prediction.max(), interval.max())
+    lim = 1.03*max(actual.max(), prediction.max())
     ax.plot([0,lim], [0,lim], color='.55', lw=.9, label='Equal cost')
     for bad, color, label in ((False, BLUE, 'Inside corridor'), (True, RED, 'Corridor violation')):
         use = outside == bad
@@ -184,11 +152,7 @@ def forecast_validation(test, baseline, out):
     ax.set(xlabel='Realized window Δv [m/s]', ylabel='Predicted window Δv [m/s]',
            xlim=(0,lim), ylim=(0,lim), aspect='equal')
     ax.legend(frameon=False, fontsize=8)
-    finish(fig, out, 'heldout_window_cost',
-           'Compare forecast and realized window cost for the held-out rollouts.',
-           f'Test MAE is {np.mean(abs(errors)):.3f} m/s versus {np.mean(abs(ref_error)):.3f} m/s for '
-           f'the constant budget. The nominal 90% validation-error intervals cover {coverage:.0%} '
-           f'of the held-out windows. {np.count_nonzero(outside)} test windows contain a sampled corridor violation.')
+    finish(fig, out, 'heldout_window_cost')
 
 
 @plt.rc_context(FIGURE_STYLE)
@@ -222,14 +186,7 @@ def annual_cost(years, test, limits, out):
     cost.plot([], [], color='.3', label='Realized Δv')
     cost.plot([], [], color='.3', ls='--', label='Rolling forecast')
     cost.legend(frameon=False, fontsize=8, loc='upper left')
-    errors = [abs(y['actual'][-1]-y['predicted'][-1]) for y in years]
-    inside = sum(y['first_exit'] is None for y in years)
-    peak_pos, peak_vel = np.max(peak_values, axis=0)
-    finish(fig, out, 'annual_rolling_cost',
-           'Show the daily peaks of the simulated position and velocity departures and the cumulative Δv on a common year-long axis.',
-           f'{inside} of {len(years)} controlled rollouts stay inside both sampled limits. The largest '
-           f'departures are {peak_pos:.2f} km and {peak_vel:.4f} m/s. Mean absolute annual Δv error '
-           f'is {np.mean(errors):.3f} m/s.')
+    finish(fig, out, 'annual_rolling_cost')
     return [(y['seed'], f'{y["actual"][-1]:.3f}', f'{y["predicted"][-1]:.3f}',
              f'{p[0]:.2f}', f'{p[1]:.4f}',
              'Stayed inside' if y['first_exit'] is None else f'{y["first_exit"]:.1f} day exit')
@@ -257,14 +214,8 @@ def sensor_noise_acf(report, dt_hours, alpha, out):
     axes[1, 1].set_xlabel(f'Lag [samples of {dt_hours:.2f} h]')
     n = report['eligible_whiteness_tests']
     rejected = np.count_nonzero(report['ljung_box_holm_p'] < alpha)
-    result = (f'Holm-adjusted Ljung–Box rejects {rejected}/{n} eligible records at {alpha:.0%}. '
-              if n else 'No sensor records are eligible for Ljung–Box. ')
-    if n and not rejected:
-        result += 'The recovered noise shows no detectable serial dependence at the tested lags.'
-    finish(fig, out, 'sensor_noise_acf',
-           'Check whether an angular measurement error predicts subsequent errors. '
-           'Gray bands are nominal 95% pointwise references. Use the adjusted joint tests for the decision.',
-           result)
+    finish(fig, out, 'sensor_noise_acf')
+    return rejected, n
 
 
 @plt.rc_context(FIGURE_STYLE)
@@ -292,13 +243,8 @@ def budget_error_acf(forecast, horizon, out):
         ax.set_xticks(np.unique(np.concatenate([days for _, days, _, _ in tests])))
         ax.legend(frameon=False, fontsize=8, loc='upper left')
     rejected = np.count_nonzero(adjusted < .05)
-    result = f'Holm-adjusted Ljung–Box rejects zero autocorrelation at the tested lags in {rejected}/{len(tests)} eligible years at 5%.'
-    if rejected:
-        result += ' Forecast errors retain serial dependence.'
-    finish(fig, out, 'budget_error_acf',
-           f'Check whether a forecast error is related to earlier errors. At lag {2*horizon} days, '
-           'compare errors separated by two budget windows.',
-           result)
+    finish(fig, out, 'budget_error_acf')
+    return rejected, len(tests)
 
 
 @plt.rc_context(FIGURE_STYLE)
@@ -336,6 +282,4 @@ def forecast_diagram(out):
     ax.text(.28,.31,'Executed burn',ha='center',color=BLUE,fontsize=9)
     ax.annotate('Sensor noise', xy=(.325,.775), xytext=(.325,.92), ha='center', va='center',
                 color=RED, fontsize=9, arrowprops={'arrowstyle':'->','color':RED,'lw':1.})
-    finish(fig, out, 'rolling_forecast_block_diagram',
-           'Trace the measurements through navigation into the forecast and the control loop.',
-           'The forecast uses departure, covariance-derived uncertainty and phase. Forecasts estimate cost. The planner commands burns.')
+    finish(fig, out, 'rolling_forecast_block_diagram')

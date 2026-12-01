@@ -14,14 +14,15 @@ from .surface_sensor import site_rotating
 BLUE, GREEN, RED = '#1414B4', '#0B9A0B', '#C00000'
 
 
-def finish(fig, out, name, purpose, result, *, apply_layout=True):
+def finish(fig, out, name, purpose=None, result=None, *, apply_layout=True, show_caption=True):
     if apply_layout:
         fig.tight_layout(pad=1.6)
     Path(out).mkdir(parents=True,exist_ok=True)
     fig.savefig(Path(out)/(name+'.png'),dpi=150,bbox_inches='tight')
     plt.show()
     plt.close(fig)
-    display(Markdown('**Purpose:** '+purpose+'\n\n**Result:** '+result))
+    if show_caption and purpose is not None and result is not None:
+        display(Markdown('**Purpose:** '+purpose+'\n\n**Result:** '+result))
 
 
 def diagram(orbit, out):
@@ -178,7 +179,7 @@ def structure(d,out):
 
 
 
-def geometry_growth(orbit,day,y,summary,out):
+def geometry_growth(orbit,day,y,summary,out, *, show_caption=True):
     xyz=(orbit.reference(np.linspace(0,orbit.T,800,endpoint=False))[:3].T-
          np.array([1-orbit.cfg['mu'],0,0]))*orbit.cfg['length_unit_km']/1000
     geometry = plt.figure(figsize=(9, 8))
@@ -218,7 +219,7 @@ def geometry_growth(orbit,day,y,summary,out):
     finish(geometry, out, '07_nominal_geometry',
            'The Moon-centred view shows the nominal NRHO and the locations of the lunar surface observatories.',
            f'The {len(orbit.sites)} fixed sites view the spacecraft from different directions as it moves along the orbit.',
-           apply_layout=False)
+           apply_layout=False, show_caption=show_caption)
 
     fig, (axp, axv) = plt.subplots(1, 2, figsize=(14, 5), sharex=True)
     for ax,sl,limit,label in [
@@ -238,7 +239,8 @@ def geometry_growth(orbit,day,y,summary,out):
     peakv=np.linalg.norm(y[:,3:],axis=1).max()
     finish(fig,out,'07_uncontrolled_departure',
            'The two panels compare uncontrolled position and velocity departures with the specified limits.',
-           f'By day {day[-1]:.1f}, peak departures reach {peakp:.3g} km and {peakv:.3g} m/s, with the declared stop condition recorded as “{summary["stop_reason"]}”.')
+           f'By day {day[-1]:.1f}, peak departures reach {peakp:.3g} km and {peakv:.3g} m/s, with the declared stop condition recorded as “{summary["stop_reason"]}”.',
+           show_caption=show_caption)
 
 
 def validation(orbit,rec,pred,free,out):
