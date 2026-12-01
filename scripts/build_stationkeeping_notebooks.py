@@ -162,9 +162,9 @@ cr.spectral_screen(records['training'], OUT/'figures')
 ("md", r'''
 ## 4. Estimate — which forecast horizon and feature set are supported?
 
-**Purpose.** Select an forecast horizon and regression order before scoring the held-out years.
+**Purpose.** Select a forecast horizon and feature set before scoring the held-out years.
 
-**Reason.** Fit least squares on disjoint training windows. BIC compares feature sets for a common lag. Relative validation MAE compares lags on common dates. Scores within one percentage point of the best are comparable, favoring shorter lag and then lower BIC. Validation errors calibrate the nominal 90% interval.
+**Reason.** Fit least squares on disjoint training windows. BIC compares feature sets at a fixed horizon. Relative validation MAE compares horizons on common dates. Scores within one percentage point of the best are comparable, favoring the shorter horizon and then lower BIC. Validation errors calibrate the nominal 90% interval.
 '''),
 ("code", r'''
 selected, candidates = cf.compare_models(records)
@@ -181,6 +181,10 @@ chosen_now = next(q for q in at_selected_lag if q['name'] == 'Current inputs')
 chosen_history = next(q for q in at_selected_lag if q['name'] == 'Current + burn history')
 table(['Validation MAE change with burn history [m/s]'],
       [(f"{chosen_history['validation_mae']-chosen_now['validation_mae']:+.5f}",)])
+display(Markdown(
+    f"**Selected model.** {selected['name']} at a {selected['horizon']}-day horizon. "
+    f"Its validation MAE is {selected['relative_mae']:.1%} of the constant budget’s."
+))
 '''),
 ("md", r'''
 **Answer.** The validation table shows how the selected model compares with the constant budget. The burn-history row gives the change in validation MAE from adding that one feature.
