@@ -46,7 +46,7 @@ INTRO = [
 
 ## Background — why does this orbit need station-keeping?
 
-The nominal NRHO is the reference path. A departure is the difference from the reference at the same time. The first figure locates the orbit and the lunar surface observatories. The second follows a small initial departure with no burns. The red lines mark the required position and velocity corridor. The third explains why the departure grows and why burn response depends on orbital phase.
+The nominal NRHO is the reference path. A departure is the difference from the reference at the same time. The first figure locates the orbit and the lunar surface observatories. The second follows a small initial departure with no burns. The red lines mark the required position and velocity corridor.
 '''),
 ("code", COMMON.strip()+'\n\n'+ r'''
 from halo_tracking import lso_report_plots as plots
@@ -54,15 +54,17 @@ import matplotlib.pyplot as plt
 
 orbit = sk.OrbitModel(*sk.physics.load_settings(ROOT))
 no_day, no_y, no_summary = sk.uncontrolled(orbit)
-diagnostics = sk.physics.finite_horizon_diagnostics(orbit)
 with plt.rc_context(cr.FIGURE_STYLE):
     plots.geometry_growth(orbit, no_day, no_y, no_summary, OUT/'figures')
-    plots.structure(diagnostics, OUT/'figures')
+one_orbit = np.eye(6)
+for transition in orbit.A:
+    one_orbit = transition @ one_orbit
+radius = np.max(np.abs(np.linalg.eigvals(one_orbit)))
+display(Markdown(f'**Local stability.** A one-orbit multiplier has magnitude {radius:.2f}. '
+                 'A small departure in that mode grows from one orbit to the next.'))
 '''.strip()),
 ("md", r'''
-**Is the orbit stable?** The open-loop orbit is locally unstable. The dominant Floquet multiplier is **3.05**, so a small perturbation along that mode grows by about a factor of three per orbit in the local model. The uncorrected example crosses both corridor limits. The held-out controlled runs in Notebook 02 test whether the guidance policy keeps the sampled departures within those limits.
-
-**Is it linear and time invariant?** The orbit dynamics are nonlinear. The mismatch between the nonlinear trajectory and the local linear prediction changes with departure amplitude. The same finite-horizon impulse sensitivity varies by about a factor of **4.5** across orbital phase. The local state-transition model is therefore periodically time varying.
+**Does the spacecraft stay near the reference without burns?** The example crosses both limits. The local stability check above quantifies why small departures can grow. The orbit dynamics are nonlinear, and their local linearization varies with orbital phase as the spacecraft passes through different regions of the gravity field.
 
 The identification loop below follows **Experiment → Structure → Orders → Estimate → Validate → Use the model**. Notebook 01 follows the first four steps. Notebook 02 completes validation and reports the annual result.
 '''),
@@ -80,6 +82,23 @@ table(['Split','Independent rollouts','Days per rollout','Seed range'],
         f"{int(group[0]['seed'])}–{int(group[-1]['seed'])}") for split, group in records.items()])
 '''.strip()),
 ("md", r'''
+### Does the injected sensor noise behave as white noise?
+
+The station-keeping simulation adds white Gaussian noise to the LSO angles. Initial departures vary across runs, and the filter carries an actuator-gain uncertainty in its covariance. The simulated orbit receives no random process disturbance.
+
+For this simulation check, subtract the ideal angles evaluated at the true simulated position. The result is the injected angular error. Each ACF shows whether an error at one sample is correlated with errors at later samples for one sensor channel. The gray bands screen individual lags in the pooled ACFs. The Holm-adjusted Ljung–Box results test serial dependence across multiple lags within each eligible sensor record.
+'''),
+("code", r'''
+from halo_tracking import lso_diagnostics as ld
+from halo_tracking import lso_evidence as evidence
+training = optical['training']
+noise = training.angles - evidence.ideal_angles_at_truth(orbit, training)
+noise[..., 0] = sk.wrap(noise[..., 0])
+noise = noise.reshape(*noise.shape[:2], -1)/sk.ARCSEC
+sensor = ld.residual_report(noise, training.u, orbit.settings['residual_lags'])
+cr.sensor_noise_acf(sensor, orbit.dt_s/3600, orbit.settings['alpha'], OUT/'figures')
+'''),
+("md", r'''
 ### Is the forecast data stationary?
 
 The mean and shaded ±1 SD band summarize the training trajectories at the same elapsed time. The segment checks count each rollout with at least one of four segment means or variances outside the Studio 06 correlation-adjusted pointwise bands. Read the ACF as lag dependence within a rollout.
@@ -90,12 +109,6 @@ ADF rejection is evidence against a unit root. KPSS rejection is evidence agains
 rows = cr.feature_moments(records['training'], OUT/'figures')
 table(['Forecast feature','ADF conclusion','KPSS conclusion','Joint reading',
        'Mean flag','Variance flag'], rows)
-by_feature = {row[0]: row[1:] for row in rows}
-for name in cf.FEATURES[6:8]:
-    adf, kpss, _, mean, variance = by_feature[name]
-    display(Markdown(f'**{name}.** ADF and KPSS results vary across training rollouts. '
-                     f'ADF: {adf}. KPSS: {kpss}. The segment checks flag shifts in '
-                     f'the mean in {mean} and in variance in {variance}.'))
 cr.feature_acfs(records['training'], OUT/'figures')
 '''),
 ("md", r'''
@@ -120,11 +133,13 @@ Use a linear regression to forecast the total commanded burn cost $\sum_k\|\Delt
 The inputs are the six signed departure components, two RMS uncertainty measures $\sqrt{\mathrm{tr}(P_{\rm pos})}$ and $\sqrt{\mathrm{tr}(P_{\rm vel})}$, and sine and cosine of phase. The block diagram shows the acquisition noise entering at the LSO angles. Navigation passes estimated state and uncertainty to the forecast. Forecast errors have their own residual check in Notebook 02.
 
 **Can the model be inverted?** The scalar budget map has no unique inverse. Different departures, burn timings, and burn directions can yield the same total magnitude. A full state and known burn history define a separate reversible, deterministic propagation problem away from singularities. Burn selection here belongs to the guidance planner.
-
+'''),
+("md", r'''
 ## 3. Orders — how much history does the regression need?
 
 Compare five nested or baseline feature sets: constant budget, departure, departure plus phase, all current inputs, and all current inputs plus the preceding five days of commanded cost. Feature count sets the regression order. The extra history column tests the predictive value of that specific history summary.
-
+'''),
+("md", r'''
 ## 4. Estimate — which operational lag and feature set are supported?
 
 Fit least squares on disjoint training windows. Use nominal Gaussian BIC for feature sets at a common lag. Compare validation MAE against the constant budget for the same lag and use common forecast dates across lags. Treat scores within one percentage point of the best relative MAE as comparable, favoring shorter lag and then lower BIC. Validation error quantiles calibrate the nominal 90% interval.
@@ -185,25 +200,18 @@ table(['Feature', 'Peak cost lead [day]', 'Cost CCF', 'Peak error lead [day]', '
 cr.forecast_validation(test, reference, OUT/'figures')
 '''),
 ("md", r'''
-**Answer.** Yes, for short-window forecasting under this guidance policy. At five days the held-out MAE is **0.031 m/s** versus **0.051 m/s** for the constant budget on common dates. Phase has the strongest input–cost correlation, with a peak magnitude of **0.77** for sine of phase. Velocity uncertainty still has an input–residual peak of **0.26** in magnitude. The forecast captures useful structure and leaves detectable associations to investigate.
+**Answer.** Yes, for short-window forecasting under this guidance policy. At five days the held-out MAE is **0.031 m/s** versus **0.051 m/s** for the constant budget on common dates. Phase has the strongest input–cost correlation, with a peak magnitude of **0.77** for sine of phase. Velocity uncertainty still has an input–residual peak of **0.26** in magnitude. The forecast captures useful structure and leaves a remaining association with velocity uncertainty.
 '''),
 ("md", r'''
-### Do the residuals pass the whiteness check?
+### Do forecast errors carry over between budget windows?
 
-For the sensor check, subtract the ideal angles at the true simulated state to recover the additive noise draws. For the budget check, use held-out errors from disjoint windows so adjacent windows share no burns. Read the ACF in each panel at its own time scale and use the adjusted Ljung–Box results for the decision.
+Each error is the observed burn cost minus the forecast for a complete window. Use disjoint windows so adjacent errors share no burns. The ACF compares each year's errors with earlier errors. Zero indicates no linear association at that lag. The adjusted p-values test autocorrelation across the tested lags.
 '''),
 ("code", r'''
-from halo_tracking import lso_diagnostics as ld
-from halo_tracking import lso_evidence as evidence
-training = optical['training']
-noise = training.angles - evidence.ideal_angles_at_truth(orbit, training)
-noise[..., 0] = sk.wrap(noise[..., 0])
-noise = noise.reshape(*noise.shape[:2], -1)/sk.ARCSEC
-sensor = ld.residual_report(noise, training.u, orbit.settings['residual_lags'])
-cr.residual_acfs(noise, sensor, test, selected['horizon'], orbit.dt_s/3600, OUT/'figures')
+cr.budget_error_acf(test, selected['horizon'], OUT/'figures')
 '''),
 ("md", r'''
-**Answer.** The recovered sensor noise is consistent with the assumed white measurement noise at the tested lags. Ljung–Box rejects **0 of 48** eligible sensor records after adjustment. The budget residuals **fail whiteness** in **2 of 3** held-out years. A white-error budget model is inadequate for those records. The sensor result checks temporal whiteness of the injected draws. It leaves Gaussianity and the navigation innovation model untested.
+**Answer.** Two of the three held-out years retain serially correlated forecast errors. For example, all three curves dip below zero at 10 days, so overpredictions tend to be paired with underpredictions two windows later. This is a property of the forecast errors. The only random disturbance injected during the run is the white sensor noise checked in Notebook 01.
 '''),
 ("md", r'''
 ## 6. Use the model — does station-keeping hold the corridor, and what is the annual cost?
@@ -227,31 +235,18 @@ annual = dict(horizon=int(selected['horizon']), model=selected['name'], corridor
 (OUT/'rolling_cost_summary.json').write_text(json.dumps(annual, indent=2)+'\n')
 '''),
 ("md", r'''
-**Answer.** All three held-out trajectories remain inside both limits at the propagated sample times. Annual budget accuracy and corridor performance quantify performance over the three tested years.
-'''),
-("code", r'''
-horizon, _, mae, baseline_mae, _ = next(row for row in horizon_scores if row[0] == selected['horizon'])
-display(Markdown(f'**Forecast.** On common test dates, the {horizon}-day forecast has MAE '
-                 f'{mae:.3f} m/s versus {baseline_mae:.3f} m/s for the constant budget.'))
-peaks = np.max([r['corridor_peaks'].max(axis=0) for r in records['test']], axis=0)
-passes = sum(q['first_exit'] is None for q in years)
-year_mae = np.mean([abs(q['actual'][-1]-q['predicted'][-1]) for q in years])
-display(Markdown(f'**Full year.** {passes}/{len(years)} trajectories meet both sampled limits. '
-                 f'The largest departures are {peaks[0]:.2f} km and {peaks[1]:.4f} m/s. '
-                 f'Mean absolute error in accumulated annual Δv is {year_mae:.3f} m/s.'))
-'''),
-("md", r'''
 ## What can we conclude about the system?
 
 | Question | Conclusion and evidence |
 | --- | --- |
-| Linearity and time invariance | The physical orbit dynamics are nonlinear and the local response varies periodically with phase. See the perturbation-size and impulse-sensitivity panels in Notebook 01. |
+| Linearity and time invariance | The physical orbit dynamics are nonlinear and the local response varies periodically with phase. The linearization changes along the reference trajectory in Notebook 01. |
 | Stability | The open-loop NRHO is locally unstable. The largest one-orbit multiplier is 3.05. With station-keeping active, all three test years stay inside the sampled corridor. |
 | Stationarity | The features do not jointly support wide-sense stationarity. Both uncertainty features show changing segment variance in every training rollout. The phase terms cycle deterministically. |
 | Input–output explanation | Phase and uncertainty share the dominant burn-cost frequency. The current inputs improve five-day MAE by about 40% against the constant budget. Budget errors retain serial dependence. |
 | Invertibility | The scalar total cannot uniquely recover the input state or burn sequence. |
 | Lag and order | A 5-day operational lag and the current-input regression give the best supported budget over the tested windows. Forecasts update daily under the tested guidance policy. |
-| Noise model | The simulated measurement draws pass the temporal whiteness screen. The budget error fails it on two of three test years. |
+| Sensor noise | White LSO sensor noise is the only injected random disturbance during the station-keeping run. Its temporal whiteness check passes. |
+| Forecast residuals | Errors retain serial dependence in two of three held-out years, so a white forecast-error assumption is inadequate for those years. |
 ''')
 ]
 

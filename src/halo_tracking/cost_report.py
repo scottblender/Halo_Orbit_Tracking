@@ -237,51 +237,68 @@ def annual_cost(years, test, limits, out):
 
 
 @plt.rc_context(FIGURE_STYLE)
-def residual_acfs(sensor_noise, sensor_report, forecast, horizon, dt_hours, out):
-    """Keep sensor whiteness and budget forecast dependence on their own time scales."""
-    fig, (a, b) = plt.subplots(2, 1, figsize=(9, 5.1))
-    values, pairs = pooled_acf(sensor_noise, 12)
-    dlags = np.arange(1, len(values)+1)
-    bounds = np.divide(1.96, np.sqrt(pairs), out=np.full(pairs.shape, np.nan), where=pairs>0)
-    max_band = np.max(bounds, axis=1)
-    a.fill_between(dlags, -max_band, max_band, color='.9')
-    colors = plt.cm.viridis(np.linspace(.12, .86, values.shape[1]))
-    for j, (curve, color) in enumerate(zip(values.T, colors)):
-        a.plot(dlags, curve, '.-', color=color, ms=3, label=f'LSO {j//2+1} '+('α','δ')[j%2])
-    a.set(title='Recovered LSO sensor noise', ylabel='ACF',
-          xlabel=f'Lag [samples of {dt_hours:.2f} h]', xticks=dlags)
-    a.legend(frameon=False, fontsize=7, ncol=3, loc='upper right')
-    p = []
+def sensor_noise_acf(report, dt_hours, alpha, out):
+    """Show each channel against its own pointwise reference band."""
+    values = report['acf']
+    pairs = report['acf_pairs']
+    lags = np.arange(1, len(values)+1)
+    bounds = np.divide(1.96, np.sqrt(pairs), out=np.full(pairs.shape, np.nan), where=pairs > 0)
+    limit = 1.15*np.nanmax(np.abs(np.stack([values, bounds])), initial=.1)
+    fig, axes = plt.subplots(2, 3, figsize=(9, 4.4), sharex=True, sharey=True)
+    for channel, (ax, curve, band) in enumerate(zip(axes.T.flat, values.T, bounds.T)):
+        ax.fill_between(lags, -band, band, color='.91')
+        ax.axhline(0, color='.45', lw=.7)
+        ax.vlines(lags, 0, curve, color=BLUE, lw=1)
+        ax.plot(lags, curve, '.', color=BLUE)
+        ax.set(title=f"LSO {channel//2+1} {('α', 'δ')[channel%2]}",
+               ylim=(-limit, limit), xticks=[1, 4, 8, 12])
+    for ax in axes[:, 0]:
+        ax.set_ylabel('ACF')
+    axes[1, 1].set_xlabel(f'Lag [samples of {dt_hours:.2f} h]')
+    n = report['eligible_whiteness_tests']
+    rejected = np.count_nonzero(report['ljung_box_holm_p'] < alpha)
+    result = (f'Holm-adjusted Ljung–Box rejects {rejected}/{n} eligible records at {alpha:.0%}. '
+              if n else 'No sensor records are eligible for Ljung–Box. ')
+    if n and not rejected:
+        result += 'The recovered noise shows no detectable serial dependence at the tested lags.'
+    finish(fig, out, 'sensor_noise_acf',
+           'Check whether an angular measurement error predicts subsequent errors. '
+           'Gray bands are nominal 95% pointwise references. Use the adjusted joint tests for the decision.',
+           result)
+
+
+@plt.rc_context(FIGURE_STYLE)
+def budget_error_acf(forecast, horizon, out):
+    """Check memory in held-out forecast errors using nonoverlapping targets."""
+    fig, ax = plt.subplots(figsize=(8.5, 3.4))
+    tests = []
     for record, q in enumerate(forecast, 1):
-        color = plt.cm.viridis(.15 + .6*(record-1)/max(1, len(forecast)-1))
-        disjoint = q['actual'][::horizon]-q['predicted'][::horizon]
-        count = len(disjoint)
-        lags = min(6, count//5)
-        if lags and np.ptp(disjoint) > 0:
-            cov = acov(disjoint, lags)
-            rho = cov[1:]/cov[0]
+        error = (q['actual']-q['predicted'])[::horizon]
+        lags = min(6, len(error)//5)
+        if lags and np.ptp(error) > 0:
+            cov = acov(error, lags)
             days = np.arange(1, lags+1)*horizon
-            b.plot(days, rho, '.-', color=color, label=f'Record {record}')
-            p.append(float(acorr_ljungbox(disjoint, lags=[lags], return_df=True)['lb_pvalue'].iloc[0]))
-    if p:
-        b.legend(frameon=False, fontsize=8)
-    b.set(title=f'Budget residuals · disjoint {horizon}-day windows',
-          ylabel='ACF', xlabel='Lag [days]')
-    for ax in (a, b):
-        ax.axhline(0, color='.55', lw=.7)
-    alpha = .05
-    sensor_reject = np.count_nonzero(sensor_report['ljung_box_holm_p'] < alpha)
-    cost_reject = np.count_nonzero(holm(p) < alpha) if p else 0
-    sensor_reading = ('The sensor runs show detectable serial dependence.' if sensor_reject else
-                      'The sensor runs show no detectable serial dependence at the tested lags.')
-    cost_reading = ('The forecast leaves serial dependence on the flagged held-out rollouts.'
-                    if cost_reject else 'The forecast errors show no detectable serial dependence at the tested lags.')
-    finish(fig, out, 'sensor_and_cost_acfs',
-           'Compare serial dependence in the recovered sensor draws and the held-out budget residuals.',
-           f'Adjusted Ljung–Box rejects {sensor_reject}/{sensor_report["eligible_whiteness_tests"]} '
-           f'eligible sensor runs and {cost_reject}/{len(p)} eligible forecast rollouts. '
-           f'{sensor_reading} {cost_reading} The gray sensor band shows the widest nominal '
-           '95% pointwise limit across channels.')
+            p = acorr_ljungbox(error, lags=[lags], return_df=True)['lb_pvalue'].iloc[0]
+            tests.append((record, days, cov[1:]/cov[0], p))
+    adjusted = holm([p for _, _, _, p in tests]) if tests else np.array([])
+    colors = (BLUE, '#8b5200', '#008066')
+    for (record, days, rho, _), p_value in zip(tests, adjusted):
+        ax.plot(days, rho, '.-', color=colors[(record-1)%len(colors)],
+                label=f'Year {record} · adjusted p = {p_value:.3g}')
+    ax.axhline(0, color='.45', lw=.7)
+    ax.set(title=f'Forecast-error ACF · disjoint {horizon}-day windows',
+           xlabel='Lag [days]', ylabel='ACF')
+    if tests:
+        ax.set_xticks(np.unique(np.concatenate([days for _, days, _, _ in tests])))
+        ax.legend(frameon=False, fontsize=8, loc='upper left')
+    rejected = np.count_nonzero(adjusted < .05)
+    result = f'Holm-adjusted Ljung–Box rejects zero autocorrelation at the tested lags in {rejected}/{len(tests)} eligible years at 5%.'
+    if rejected:
+        result += ' Forecast errors retain serial dependence.'
+    finish(fig, out, 'budget_error_acf',
+           f'Check whether a forecast error is related to earlier errors. At lag {2*horizon} days, '
+           'compare errors separated by two budget windows.',
+           result)
 
 
 @plt.rc_context(FIGURE_STYLE)
