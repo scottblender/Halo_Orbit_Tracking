@@ -248,19 +248,16 @@ display(Markdown(
 ))
 '''),
 ("md", r'''
-### Which features track burn totals and forecast errors?
+### Do the patterns in burn totals also appear in forecast errors?
 
-**Purpose.** Compare how strongly navigation and orbital phase track the actual burn total and how strongly they track the remaining forecast error.
+**Purpose.** Check which features track the actual five-day burn total and whether those same features still track what the forecast gets wrong.
 
-**Reason.** The blue stems correlate each feature with actual burn totals. The red stems correlate the same feature with signed forecast errors. Lead is the number of days from feature measurement to the start of the burn window. The daily windows overlap, so these are descriptive pairwise associations.
+**Reason.** Picture a five-day burn window starting Tuesday. At one day of lead, both stems use the feature value from Monday. The blue stem asks whether higher Monday values tend to precede more or less actual Δv. The red stem asks whether higher Monday values tend to go with a budget that is too high or too low for those same five days.
 
-**Forecast error** is actual Δv minus forecast Δv. Positive values mean the budget was too low. Negative values mean it was too high.
+Forecast error is actual Δv minus forecast Δv. If the forecast budgets 0.08 m/s and the spacecraft uses 0.05 m/s, the error is −0.03 m/s. Negative errors mean the forecast budgeted too much. Neighboring windows share burns, so the correlations describe the observed patterns across these windows.
 '''),
 ("code", r'''
 ccf_rows = cr.budget_ccfs(test, selected, OUT/'figures')
-table(['Feature', 'Peak cost lead [days]', 'Cost CCF', 'Peak error lead [days]', 'Error CCF'],
-      [(name, cost_lead, f'{cost:.2f}', error_lead, f'{error:.2f}')
-       for name, cost_lead, cost, error_lead, error in ccf_rows])
 if ccf_rows:
     cost_peak = max(ccf_rows, key=lambda row: abs(row[2]))
     error_peak = max(ccf_rows, key=lambda row: abs(row[4]))
@@ -269,19 +266,24 @@ if ccf_rows:
     cost_lead = f"{cost_peak[1]} day" + ('s' if cost_peak[1] != 1 else '')
     error_lead = f"{error_peak[3]} day" + ('s' if error_peak[3] != 1 else '')
     cost_direction = 'smaller' if cost_peak[2] < 0 else 'larger'
-    error_strength = 'weaker ' if abs(error_peak[4]) < abs(cost_peak[2]) else 'at least as strong '
-    error_direction = 'lower' if error_peak[4] < 0 else 'higher'
-    error_tendency = 'overprediction' if error_peak[4] < 0 else 'underprediction'
+    error_tendency = 'budgeting too much' if error_peak[4] < 0 else 'budgeting too little'
+    remaining_pattern = (
+        ' That pattern was much less apparent in what the forecast got wrong.'
+        if abs(cost_peak[4]) < 0.25 * abs(cost_peak[2]) else ''
+    )
     display(Markdown(
-        f"**Answer.** {cost_feature} had the strongest association with actual burn totals. "
-        f"Higher feature values measured {cost_lead} before the window tended to precede "
-        f"{cost_direction} totals ($r={cost_peak[2]:.2f}$). "
-        f"The largest error association was {error_strength}and involved {error_feature.lower()} "
-        f"measured {error_lead} before the window ($r={error_peak[4]:.2f}$). "
-        f"Higher feature values went with {error_direction} signed errors, a shift toward {error_tendency}. "
-        "These are individual associations under the tested guidance policy. "
-        "Forecast skill is measured by the held-out MAE comparison above."
+        f"**Answer.** Higher {cost_feature} values {cost_lead} before the window tended to "
+        f"precede {cost_direction} actual burn totals ($r={cost_peak[2]:.2f}$). "
+        f"For the same feature, the largest correlation with forecast error had a magnitude "
+        f"of {abs(cost_peak[4]):.2f} across the leads shown.{remaining_pattern}\n\n"
+        f"The largest remaining error correlation was with {error_feature.lower()} measured "
+        f"{error_lead} before the window ($r={error_peak[4]:.2f}$). Higher values were associated "
+        f"with a tendency toward {error_tendency}."
     ))
+table(['Feature', 'Burn-total lead [days]', 'Burn-total correlation',
+       'Error lead [days]', 'Error correlation'],
+      [(name, cost_lead, f'{cost:.2f}', error_lead, f'{error:.2f}')
+       for name, cost_lead, cost, error_lead, error in ccf_rows])
 '''),
 ("md", r'''
 ### Δv regression — do errors carry over between windows?
