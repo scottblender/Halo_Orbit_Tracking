@@ -12,7 +12,7 @@ def notebook(cells):
     return n
 
 
-SETUP = '''
+COMMON = r'''
 from pathlib import Path
 import json
 import numpy as np
@@ -27,41 +27,66 @@ OUT = ROOT/'artifacts'/'stationkeeping'
 OUT.mkdir(parents=True, exist_ok=True)
 
 def table(headers, rows):
-    display(Markdown('| '+' | '.join(headers)+' |\\n| '+' | '.join(['---']*len(headers))+' |\\n'+
-                     '\\n'.join('| '+' | '.join(map(str, row))+' |' for row in rows)))
+    display(Markdown('| '+' | '.join(headers)+' |\n| '+' | '.join(['---']*len(headers))+' |\n'+
+                     '\n'.join('| '+' | '.join(map(str, row))+' |' for row in rows)))
+'''
 
+ROLLOUTS = r'''
 orbit, optical = sk.restore_study(ROOT, OUT/'data')
 gains = sk.fit_greybox(orbit, optical['training'])['gains']
 records = cf.generate_rollouts(ROOT, gains, OUT/'cost_rollouts')
+
 '''
 
 INTRO = [
-('md', r'''
+("md", r'''
 # 1. Identify a rolling station-keeping cost forecast
 
-The **operational system lag** is the 5-, 10-, or 15-day window over which we budget commanded $\Delta v$. We test those planning windows as candidate burn cadences for budgeting. Forecasts update daily, and the same guidance policy determines actual burn timing at every candidate lag. Use the estimated departure from the nominal NRHO, state uncertainty, and orbital phase. The forecast is a fuel-budget estimate under the fixed guidance policy. Notebook 02 checks it on held-out trajectories and reports the one-year cost and corridor performance.
+**Research question.** Given the estimated departure from a nominal near-rectilinear halo orbit (NRHO), navigation uncertainty, and orbital phase, how much commanded $\Delta v$ should we budget over the next several days?
 
-## 1. Experiment — collect forecast inputs and labeled costs
+## Background — why does this orbit need station-keeping?
 
-Log the latest departure estimate and covariance available at each origin. Use the corresponding reference phase. Label each window with the actual commands executed in that window. Simulations use independent initial departure and sensor-noise draws with the same controller and navigation model. Whole rollouts stay in separate splits.
+The nominal NRHO is the reference path. A departure is the difference from the reference at the same time. The first figure locates the orbit and the lunar surface observatories. The second follows a small initial departure with no burns. The red lines mark the required position and velocity corridor. The third explains why the departure grows and why burn response depends on orbital phase.
 '''),
-('code', SETUP+'''
+("code", COMMON.strip()+'\n\n'+ r'''
+from halo_tracking import lso_report_plots as plots
+import matplotlib.pyplot as plt
+
+orbit = sk.OrbitModel(*sk.physics.load_settings(ROOT))
+no_day, no_y, no_summary = sk.uncontrolled(orbit)
+diagnostics = sk.physics.finite_horizon_diagnostics(orbit)
+with plt.rc_context(cr.FIGURE_STYLE):
+    plots.geometry_growth(orbit, no_day, no_y, no_summary, OUT/'figures')
+    plots.structure(diagnostics, OUT/'figures')
+'''.strip()),
+("md", r'''
+**Is the orbit stable?** The open-loop orbit is locally unstable. The dominant Floquet multiplier is **3.05**, so a small perturbation along that mode grows by about a factor of three per orbit in the local model. The uncorrected example crosses both corridor limits. The held-out controlled runs in Notebook 02 test whether the guidance policy keeps the sampled departures within those limits.
+
+**Is it linear and time invariant?** The orbit dynamics are nonlinear. The mismatch between the nonlinear trajectory and the local linear prediction changes with departure amplitude. The same finite-horizon impulse sensitivity varies by about a factor of **4.5** across orbital phase. The local state-transition model is therefore periodically time varying.
+
+The identification loop below follows **Experiment → Structure → Orders → Estimate → Validate → Use the model**. Notebook 01 follows the first four steps. Notebook 02 completes validation and reports the annual result.
+'''),
+("md", r'''
+## 1. Experiment — what are the inputs and output?
+
+At each daily forecast origin, record the latest estimated position and velocity departure, the position and velocity uncertainty from the navigation covariance, and the reference orbital phase. The output is the sum of commanded $\Delta v$ magnitudes in the forward window. Each trajectory stays intact in one split.
+
+The **operational system lag** is the forward burn-budget window. Compare 5, 10, and 15 days. Forecasts update daily. The existing guidance policy determines the actual timing of burns in every comparison. LSO angles are the measurements used to construct the navigation features.
+'''),
+("code", ROLLOUTS.strip()+'\n\n'+ r'''
 cr.forecast_diagram(OUT/'figures')
 table(['Split','Independent rollouts','Days per rollout','Seed range'],
       [(split, len(group), f"{float(group[0]['duration']):g}",
         f"{int(group[0]['seed'])}–{int(group[-1]['seed'])}") for split, group in records.items()])
-'''),
-('md', r'''
-### Measurement collection
+'''.strip()),
+("md", r'''
+### Is the forecast data stationary?
 
-LSO angles enter the navigation filter. The forecast receives its estimated state and covariance, plus reference phase. In this simulation, additive sensor noise can be recovered by subtracting the noiseless angle at the true simulated state.
-'''),
-('md', r'''
-### Stationarity of the forecast features
+The mean and shaded ±1 SD band summarize the training trajectories at the same elapsed time. The segment checks count each rollout with at least one of four segment means or variances outside the Studio 06 correlation-adjusted pointwise bands. Read the ACF as lag dependence within a rollout.
 
-Read the ADF and KPSS columns together for each row. ADF rejection is evidence against a unit root. Failure to reject leaves the unit-root question open. KPSS rejection is evidence against level stationarity. Count joint support only when ADF rejects and KPSS does not reject on the **same rollout**. The phase coordinates are deterministic and are shown over time. The shaded band shows pointwise mean ± one standard deviation across rollouts. The two flag columns count rollouts with at least one of four segment means or variances outside the Studio 06 correlation-adjusted pointwise bands.
+ADF rejection is evidence against a unit root. KPSS rejection is evidence against level stationarity. Joint support requires ADF rejection and KPSS nonrejection on the same rollout. The phase terms follow a deterministic cycle.
 '''),
-('code', '''
+("code", r'''
 rows = cr.feature_moments(records['training'], OUT/'figures')
 table(['Forecast feature','ADF conclusion','KPSS conclusion','Joint reading',
        'Mean flag','Variance flag'], rows)
@@ -73,28 +98,38 @@ for name in cf.FEATURES[6:8]:
                      f'the mean in {mean} and in variance in {variance}.'))
 cr.feature_acfs(records['training'], OUT/'figures')
 '''),
-('md', r'''
-### Welch spectra, coherence, and frequency response
-
-Use each feature and executed daily burn cost to screen for shared frequencies. Welch PSD locates spectral power. Coherence measures the strength of linear association at each frequency. The pairwise FRF estimates gain and phase where coherence reaches 0.8, a descriptive cutoff. State, uncertainty and burn cost evolve together under the executed policy. Read supported bins as closed-loop associations.
+("md", r'''
+**Answer.** The full feature record does not support a single wide-sense stationarity assumption. Both uncertainty features show segment variance flags in **5 of 5** training rollouts. Their segment mean checks flag **0 of 5**. KPSS rejects level stationarity in some rollouts, and other channels give stronger evidence of level stationarity. Read each feature in the table. The deterministic phase terms also change their mean over elapsed time.
 '''),
-('code', '''
+("md", r'''
+### Which inputs explain the burn-cost signal?
+
+Read the executed daily burn-cost PSD and coherence at the same frequency. The Welch PSD shows where power lies. Coherence shows where an individual feature has a repeatable linear association with daily burn cost. The gain and phase panels show the pairwise FRF above the 0.8 descriptive screen. The daily cost spectrum locates shared frequencies. The validation results later quantify how much these features help predict the multi-day cost.
+'''),
+("code", r'''
 cr.spectral_screen(records['training'], OUT/'figures')
 '''),
-('md', r'''
-## 2. Structure — predict the cost over a fixed lag
-
-The output is $\sum\|\Delta\mathbf v_k\|$ for burns in the half-open window $[t,t+H)$. It is the cost that this fixed guidance policy incurs, including costs in windows where the policy fails the corridor. Record failures separately. The predictors use signed position and velocity departures, position and velocity uncertainty $\sqrt{\mathrm{tr}(P_{\rm pos})}$ and $\sqrt{\mathrm{tr}(P_{\rm vel})}$, and sine and cosine of phase. The two uncertainty features are RMS spreads derived from the covariance. The forecast also receives the six estimated departure components. LSO angles are measurements used upstream to form those estimates. The simulated NRHO dynamics are nonlinear and the local state transition changes with orbital phase. At a burn, velocity changes impulsively and position is continuous. The subsequent departure evolves under the orbit dynamics. Those properties motivate including phase in the regression and limit interpretation of a single linear FRF.
-
-## 3. Orders — compare current-state and history models
-
-Compare a constant budget, departure alone, departure plus phase, all current features, and all current features plus executed burn cost over the preceding five days. Early forecasts use the history available since rollout start. That extra feature tests one form of memory. These feature sets define regression order. The optional history feature tests whether recent commanded cost adds predictive information at a fixed operational lag. The simulator injects noise at the LSO measurements, and navigation propagates that uncertainty into the forecast features. The budget regression fits a conditional cost and calibrates its errors empirically. Notebook 02 tests their remaining temporal structure.
-
-## 4. Estimate — select on training and validation rollouts
-
-Fit least squares on nonoverlapping training windows. Use nominal Gaussian BIC to compare regression sizes **within each lag**, where candidates share the same target and training windows. Consecutive windows in one rollout can still be dependent, so use BIC as a complexity diagnostic. Choose operational system lag using validation MAE relative to a same-lag constant budget on common forecast dates. Treat scores within one percentage point of the best baseline-relative MAE as comparable. Within that tolerance, prefer a shorter lag and then lower BIC. Estimate the 90% forecast interval from the validation errors. Nonnegative forecasts enforce the physical cost bound.
+("md", r'''
+**Answer.** The dominant daily burn-cost peak is near **0.125 cycles/day**, or one cycle every eight days. Orbital phase and both uncertainty features have high coherence near that peak. None of the six departure components reaches the 0.8 screen. Recent burn cost shares many frequencies with the output because it comes from the same command sequence. Read these results as closed-loop associations under the tested guidance policy.
 '''),
-('code', '''
+("md", r'''
+## 2. Structure — what can this model represent?
+
+Use a linear regression to forecast the total commanded burn cost $\sum_k\|\Delta\mathbf v_k\|$ over $[t,t+H)$. The physical system is the nonlinear orbit with impulsive maneuvers. A burn changes velocity immediately while position is continuous. Phase helps the budget regression account for where on the orbit the forecast starts.
+
+The inputs are the six signed departure components, two RMS uncertainty measures $\sqrt{\mathrm{tr}(P_{\rm pos})}$ and $\sqrt{\mathrm{tr}(P_{\rm vel})}$, and sine and cosine of phase. The block diagram shows the acquisition noise entering at the LSO angles. Navigation passes estimated state and uncertainty to the forecast. Forecast errors have their own residual check in Notebook 02.
+
+**Can the model be inverted?** The scalar budget map has no unique inverse. Different departures, burn timings, and burn directions can yield the same total magnitude. A full state and known burn history define a separate reversible, deterministic propagation problem away from singularities. Burn selection here belongs to the guidance planner.
+
+## 3. Orders — how much history does the regression need?
+
+Compare five nested or baseline feature sets: constant budget, departure, departure plus phase, all current inputs, and all current inputs plus the preceding five days of commanded cost. Feature count sets the regression order. The extra history column tests the predictive value of that specific history summary.
+
+## 4. Estimate — which operational lag and feature set are supported?
+
+Fit least squares on disjoint training windows. Use nominal Gaussian BIC for feature sets at a common lag. Compare validation MAE against the constant budget for the same lag and use common forecast dates across lags. Treat scores within one percentage point of the best relative MAE as comparable, favoring shorter lag and then lower BIC. Validation error quantiles calibrate the nominal 90% interval.
+'''),
+("code", r'''
 selected, candidates = cf.compare_models(records)
 lag_choices = [cf.preferred_order([q for q in candidates if q['horizon'] == lag])
                for lag in cf.HORIZONS]
@@ -115,31 +150,29 @@ display(Markdown(f"**Selection.** Use {selected['name'].lower()} at the {selecte
                  f"Adding five-day burn history changes MAE at this horizon by "
                  f"{chosen_history['validation_mae']-chosen_now['validation_mae']:+.5f} m/s (history model minus current-input model)."))
 '''),
-('md', r'''
-### Summary — model to take into held-out validation
-
-Use the selected operational lag for short-window forecasts and reserve the year for aggregate reporting. Check forecast residuals, cumulative cost, and corridor compliance next on unseen rollouts.
-''')]
-
+("md", r'''
+**Answer.** Take the **5-day operational system lag** and the current departure, uncertainty, and phase inputs into independent validation. Adding the tested burn-history term makes a negligible difference to validation error and raises BIC. The selection defines a forward budget window with daily forecasts. It leaves actual burn timing under the existing guidance policy.
+''')
+]
 
 
 MODEL = [
-('md', r'''
+("md", r'''
 # 2. Validate the forecast and check the full-year corridor
 
-Use the model and operational system lag selected on independent validation rollouts. Apply them to three untouched one-year trajectories. The year is the reporting period. The forecasts are issued from the information available at each window start.
+Continue the identification loop from Notebook 01. Freeze the selected feature set and operational system lag, then score three unseen simulated years under the same guidance policy.
 '''),
-('code', SETUP+'''
+("code", COMMON.strip()+'\n\n'+ROLLOUTS.strip()+'\n\n'+ r'''
 selected, candidates = cf.compare_models(records)
 display(Markdown(f"**Frozen forecast.** {selected['name']} · {selected['horizon']}-day operational system lag. "
                  "Use the same fixed guidance policy as in training."))
-'''),
-('md', r'''
-## 5. Validate — test on unseen one-year rollouts
+'''.strip()),
+("md", r'''
+## 5. Validate — do the inputs explain future burn cost?
 
-Use the selected model and its same-horizon constant benchmark. Check input–output correlation against realized future cost and input–residual correlation against forecast error. Positive lead means the feature occurs earlier. Overlapping daily windows and orbital phase can induce correlations, so treat the CCF peaks as descriptive. Compare the frozen models for all three horizons again on common test dates. Report the chosen model on all its eligible test windows in the scatter plot.
-'''),
-('code', '''
+Compare forecasts with the same-lag constant budget on common test dates. The input–output CCF shows which features lead the realized cost. The input–residual CCF shows which features still track forecast error. A positive lead places the feature earlier. Overlapping daily windows and repeated orbital phase make these CCFs descriptive. The scatter plot uses all eligible windows at the selected lag.
+'''.strip()),
+("code", r'''
 test = cf.test_forecasts(selected, records['test'])
 baseline = next(q for q in candidates if q['name'] == 'Constant budget' and q['horizon'] == selected['horizon'])
 reference = cf.test_forecasts(baseline, records['test'])
@@ -151,12 +184,15 @@ ccf_rows = cr.causal_ccfs(records['training'], test, selected['horizon'], OUT/'f
 table(['Feature', 'Peak cost lead [day]', 'Cost CCF', 'Peak error lead [day]', 'Error CCF'], ccf_rows)
 cr.forecast_validation(test, reference, OUT/'figures')
 '''),
-('md', r'''
-### Residual whiteness
-
-The recovered sensor draws test the simulated measurement noise. Budget errors test remaining forecast dependence after the regression. Use disjoint cost windows for the budget ACF so adjacent values share no burns. The two ACFs use different time scales.
+("md", r'''
+**Answer.** Yes, for short-window forecasting under this guidance policy. At five days the held-out MAE is **0.031 m/s** versus **0.051 m/s** for the constant budget on common dates. Phase has the strongest input–cost correlation, with a peak magnitude of **0.77** for sine of phase. Velocity uncertainty still has an input–residual peak of **0.26** in magnitude. The forecast captures useful structure and leaves detectable associations to investigate.
 '''),
-('code', '''
+("md", r'''
+### Do the residuals pass the whiteness check?
+
+For the sensor check, subtract the ideal angles at the true simulated state to recover the additive noise draws. For the budget check, use held-out errors from disjoint windows so adjacent windows share no burns. Read the ACF in each panel at its own time scale and use the adjusted Ljung–Box results for the decision.
+'''),
+("code", r'''
 from halo_tracking import lso_diagnostics as ld
 from halo_tracking import lso_evidence as evidence
 training = optical['training']
@@ -166,12 +202,15 @@ noise = noise.reshape(*noise.shape[:2], -1)/sk.ARCSEC
 sensor = ld.residual_report(noise, training.u, orbit.settings['residual_lags'])
 cr.residual_acfs(noise, sensor, test, selected['horizon'], orbit.dt_s/3600, OUT/'figures')
 '''),
-('md', r'''
-## 6. Use the model — full-year corridor and Δv
-
-The first two panels show the **true simulated position and velocity departures from the nominal orbit**, with station-keeping active. Each step is the maximum over all propagated samples in that day, including the last partial day. The red lines show the 10 km and 0.1 m/s limits. The bottom panel accumulates realized and forecast Δv over disjoint windows, so each burn contributes once.
+("md", r'''
+**Answer.** The recovered sensor noise is consistent with the assumed white measurement noise at the tested lags. Ljung–Box rejects **0 of 48** eligible sensor records after adjustment. The budget residuals **fail whiteness** in **2 of 3** held-out years. A white-error budget model is inadequate for those records. The sensor result checks temporal whiteness of the injected draws. It leaves Gaussianity and the navigation innovation model untested.
 '''),
-('code', '''
+("md", r'''
+## 6. Use the model — does station-keeping hold the corridor, and what is the annual cost?
+
+The first two panels show the true simulated position and velocity departures with station-keeping active. Each step is the maximum over all propagated samples in that day, including the last partial day. The red lines mark the 10 km and 0.1 m/s limits. The bottom panel accumulates realized and forecast $\Delta v$ over disjoint windows so each burn contributes once.
+'''),
+("code", r'''
 years = cf.annual_backtest(selected, records['training'], records['test'])
 limits = [orbit.settings['position_limit_km'], orbit.settings['velocity_limit_m_s']]
 table(['Seed','Actual annual Δv [m/s]','Forecast annual Δv [m/s]',
@@ -185,14 +224,12 @@ annual = dict(horizon=int(selected['horizon']), model=selected['name'], corridor
          corridor_edges=by_seed[q['seed']]['corridor_edges'].tolist(),
          corridor_peaks=by_seed[q['seed']]['corridor_peaks'].tolist())
     for q in years])
-(OUT/'rolling_cost_summary.json').write_text(json.dumps(annual, indent=2)+'\\n')
+(OUT/'rolling_cost_summary.json').write_text(json.dumps(annual, indent=2)+'\n')
 '''),
-('md', r'''
-### Summary — forecast accuracy and station-keeping
-
-Corridor compliance is assessed on the three held-out simulated years under the specified controller.
+("md", r'''
+**Answer.** All three held-out trajectories remain inside both limits at the propagated sample times. Annual budget accuracy and corridor performance quantify performance over the three tested years.
 '''),
-('code', '''
+("code", r'''
 horizon, _, mae, baseline_mae, _ = next(row for row in horizon_scores if row[0] == selected['horizon'])
 display(Markdown(f'**Forecast.** On common test dates, the {horizon}-day forecast has MAE '
                  f'{mae:.3f} m/s versus {baseline_mae:.3f} m/s for the constant budget.'))
@@ -202,8 +239,21 @@ year_mae = np.mean([abs(q['actual'][-1]-q['predicted'][-1]) for q in years])
 display(Markdown(f'**Full year.** {passes}/{len(years)} trajectories meet both sampled limits. '
                  f'The largest departures are {peaks[0]:.2f} km and {peaks[1]:.4f} m/s. '
                  f'Mean absolute error in accumulated annual Δv is {year_mae:.3f} m/s.'))
-''')]
+'''),
+("md", r'''
+## What can we conclude about the system?
 
+| Question | Conclusion and evidence |
+| --- | --- |
+| Linearity and time invariance | The physical orbit dynamics are nonlinear and the local response varies periodically with phase. See the perturbation-size and impulse-sensitivity panels in Notebook 01. |
+| Stability | The open-loop NRHO is locally unstable. The largest one-orbit multiplier is 3.05. With station-keeping active, all three test years stay inside the sampled corridor. |
+| Stationarity | The features do not jointly support wide-sense stationarity. Both uncertainty features show changing segment variance in every training rollout. The phase terms cycle deterministically. |
+| Input–output explanation | Phase and uncertainty share the dominant burn-cost frequency. The current inputs improve five-day MAE by about 40% against the constant budget. Budget errors retain serial dependence. |
+| Invertibility | The scalar total cannot uniquely recover the input state or burn sequence. |
+| Lag and order | A 5-day operational lag and the current-input regression give the best supported budget over the tested windows. Forecasts update daily under the tested guidance policy. |
+| Noise model | The simulated measurement draws pass the temporal whiteness screen. The budget error fails it on two of three test years. |
+''')
+]
 
 
 def check_snapshot(path, expected):
