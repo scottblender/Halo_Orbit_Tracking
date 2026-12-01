@@ -75,11 +75,11 @@ table(['Largest one-orbit multiplier'], [(f'{radius:.2f}',)])
 
 ## 1. Experiment — what do the telescopes observe?
 
-Each simulated lunar telescope records **right ascension** and **declination**, two angles that locate the spacecraft on its sky. The first figure shows raw measurements over three nominal orbital periods from a simulation run for visualization. Each dot is one recorded angle. The visibility gate beneath the angles shows whether the spacecraft met that telescope's viewing criteria at each sample. When the gate is blocked, the angle plots have a gap. Dashed lines mark the nominal orbit boundaries, so you can compare the angle patterns and visibility gaps across cycles.
+Each simulated lunar telescope records **right ascension** and **declination**, two angles that locate the spacecraft on its sky. The first figure shows their mean and sample variance across the visualization runs at each observation time over three nominal orbits. The bottom row shows how many runs passed each telescope's visibility gate. The mean requires at least one visible run and the sample variance requires at least two. Dashed lines mark nominal orbit boundaries. The right-ascension statistics account for angle wrap.
 
 Declination and visibility patterns recur near the same orbital phase. Right ascension is measured in inertial coordinates and can shift from one orbit to the next as the viewing geometry rotates.
 
-The second figure shows the mean and sample variance at each observation time across the three-orbit visualization runs. The variance shows how much the measured angles differ across runs, including both trajectory differences and sensor noise, so its pattern can change across cycles. Each variance point requires at least two visible runs. The right-ascension statistics account for angle wrap. Model fitting and validation use the original experiment splits.
+The second figure zooms in vertically on the same variance data. Each panel focuses on values at or below its 75th percentile. Gray triangles mark when values exceed that panel's cutoff. The full-scale figure shows their magnitudes. Variance includes both trajectory differences and sensor noise. Model fitting and validation use the original experiment splits.
 '''),
 ("code", OPTICAL_DATA.strip()+'\n\n'+r'''
 from halo_tracking.lso_course_plots import raw_angle_overview

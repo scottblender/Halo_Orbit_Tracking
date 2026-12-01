@@ -28,7 +28,7 @@ def longest_bounds(angles):
 
 @plt.rc_context(FIGURE_STYLE)
 def raw_angle_overview(orbit, experiment, out):
-    """Show measured angles and across-run moments at matched observation times."""
+    """Show angle moments, visibility coverage and low-variance detail."""
     angles = experiment.angles
     day = np.arange(angles.shape[1])*orbit.dt_s/86400
     boundaries = day[orbit.n:-1:orbit.n]
@@ -45,26 +45,42 @@ def raw_angle_overview(orbit, experiment, out):
     variance = np.divide(np.nansum(np.rad2deg(deviations)**2, axis=0)*3600**2,
                          count-1, out=np.full(means.shape, np.nan), where=count > 1)
 
-    series = (np.rad2deg(angles[0]), np.rad2deg(means), variance)
-    titles = (f'Measured angles · simulation {experiment.seeds[0]}',
-              f'Angle mean and variance across {len(angles)} simulations')
-    for group, title, file in ((series[:1], titles[0], 'raw_telescope_angles'),
-                               (series[1:], titles[1], 'raw_telescope_angle_moments')):
-        raw = len(group) == 1
-        labels = ('Angle [deg]',) if raw else ('Mean [deg]', 'Variance [arcsec²]')
-        rows = 3 if raw else 4
-        fig, axes = plt.subplots(rows, angles.shape[2], figsize=(10.5, 2.1*rows),
+    mean_deg = np.rad2deg(means)
+    visible = experiment.visible.sum(axis=0)
+    figures = (
+        (False,
+         f'Angle mean and variance across {len(angles)} simulations', 'raw_telescope_angle_moments'),
+        (True, 'Angular variance · lower-range detail', 'raw_telescope_variance_detail'),
+    )
+    for zoom, title, filename in figures:
+        nrows = 2 if zoom else 5
+        fig, axes = plt.subplots(nrows, angles.shape[2], figsize=(10.5, 2*nrows),
                                 sharex=True, squeeze=False)
-        for row, (values, label) in enumerate(zip(group, labels)):
-            for angle, name in enumerate(ANGLE_NAMES):
-                for site, ax in enumerate(axes[2*row + angle]):
-                    ax.plot(day, values[:, site, angle], '.', color=COLORS[angle], ms=3)
-                axes[2*row + angle, 0].set_ylabel(f'{name}\n{label}')
-        if raw:
+        variance_axes = axes if zoom else axes[2:4]
+        for angle, name in enumerate(ANGLE_NAMES):
+            color = COLORS[angle]
+            if not zoom:
+                for site, ax in enumerate(axes[angle]):
+                    ax.plot(day, mean_deg[:, site, angle], '.', color=color, ms=3)
+                axes[angle, 0].set_ylabel(f'{name}\nMean [deg]')
+            for site, ax in enumerate(variance_axes[angle]):
+                values = variance[:, site, angle]
+                observed = np.isfinite(values)
+                if zoom and observed.any():
+                    # Limit each panel independently so spikes do not hide small changes.
+                    cap = max(np.quantile(values[observed], .75), np.finfo(float).eps)
+                    above = values > cap
+                    ax.plot(day[~above], values[~above], '.', color=color, ms=3)
+                    ax.plot(day[above], np.full(above.sum(), cap), '^', color='.5', ms=3)
+                    ax.set_ylim(0, 1.08*cap)
+                else:
+                    ax.plot(day, values, '.', color=color, ms=3)
+            variance_axes[angle, 0].set_ylabel(f'{name}\nVariance [arcsec²]')
+        if not zoom:
             for site, ax in enumerate(axes[-1]):
-                ax.step(day, experiment.visible[0, :, site], where='mid', color='.25')
-                ax.set(ylim=(-.15, 1.15), yticks=[0, 1], yticklabels=['Blocked', 'Visible'])
-            axes[-1, 0].set_ylabel('NRHO visibility gate')
+                ax.step(day, visible[:, site], where='mid', color='.25')
+                ax.set(ylim=(-.3, len(angles)+.3), yticks=[0, len(angles)//2, len(angles)])
+            axes[-1, 0].set_ylabel('NRHO visibility gate\nVisible runs')
         for ax in axes.flat:
             for boundary in boundaries:
                 ax.axvline(boundary, color='.68', ls='--', lw=.8, zorder=0)
@@ -74,7 +90,7 @@ def raw_angle_overview(orbit, experiment, out):
             ax.set_xlabel('Elapsed time [days]')
         axes[0, 0].set_xlim(0, day[-1])
         fig.suptitle(title)
-        finish(fig, out, file)
+        finish(fig, out, filename)
 
 
 @plt.rc_context(FIGURE_STYLE)
