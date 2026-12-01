@@ -79,7 +79,7 @@ Each simulated lunar telescope records **right ascension** and **declination**, 
 
 Declination and visibility patterns recur near the same orbital phase. Right ascension is measured in inertial coordinates and can shift from one orbit to the next as the viewing geometry rotates.
 
-The second figure zooms in vertically on the same variance data. Each panel focuses on values at or below its 75th percentile. Gray triangles mark when values exceed that panel's cutoff. The full-scale figure shows their magnitudes. Variance includes both trajectory differences and sensor noise. Model fitting and validation use the original experiment splits.
+The second figure zooms in on the first orbit, where the variance appears smallest in the overview. Each panel uses the 75th percentile of its own first-orbit values to set the vertical scale. Gray triangles mark values above that cutoff. The full-scale figure shows their magnitudes. Variance includes both trajectory differences and sensor noise. Model fitting and validation use the original experiment splits.
 '''),
 ("code", OPTICAL_DATA.strip()+'\n\n'+r'''
 from halo_tracking.lso_course_plots import raw_angle_overview

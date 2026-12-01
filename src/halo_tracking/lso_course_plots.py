@@ -50,13 +50,15 @@ def raw_angle_overview(orbit, experiment, out):
     figures = (
         (False,
          f'Angle mean and variance across {len(angles)} simulations', 'raw_telescope_angle_moments'),
-        (True, 'Angular variance · lower-range detail', 'raw_telescope_variance_detail'),
+        (True, 'Angular variance · first-orbit detail', 'raw_telescope_variance_detail'),
     )
     for zoom, title, filename in figures:
         nrows = 2 if zoom else 5
         fig, axes = plt.subplots(nrows, angles.shape[2], figsize=(10.5, 2*nrows),
                                 sharex=True, squeeze=False)
         variance_axes = axes if zoom else axes[2:4]
+        window = slice(orbit.n + 1) if zoom else slice(None)
+        variance_day = day[window]
         for angle, name in enumerate(ANGLE_NAMES):
             color = COLORS[angle]
             if not zoom:
@@ -64,31 +66,31 @@ def raw_angle_overview(orbit, experiment, out):
                     ax.plot(day, mean_deg[:, site, angle], '.', color=color, ms=3)
                 axes[angle, 0].set_ylabel(f'{name}\nMean [deg]')
             for site, ax in enumerate(variance_axes[angle]):
-                values = variance[:, site, angle]
+                values = variance[window, site, angle]
                 observed = np.isfinite(values)
                 if zoom and observed.any():
                     # Limit each panel independently so spikes do not hide small changes.
                     cap = max(np.quantile(values[observed], .75), np.finfo(float).eps)
                     above = values > cap
-                    ax.plot(day[~above], values[~above], '.', color=color, ms=3)
-                    ax.plot(day[above], np.full(above.sum(), cap), '^', color='.5', ms=3)
+                    ax.plot(variance_day[~above], values[~above], '.', color=color, ms=3)
+                    ax.plot(variance_day[above], np.full(above.sum(), cap), '^', color='.5', ms=3)
                     ax.set_ylim(0, 1.08*cap)
                 else:
-                    ax.plot(day, values, '.', color=color, ms=3)
+                    ax.plot(variance_day, values, '.', color=color, ms=3)
             variance_axes[angle, 0].set_ylabel(f'{name}\nVariance [arcsec²]')
         if not zoom:
             for site, ax in enumerate(axes[-1]):
                 ax.step(day, visible[:, site], where='mid', color='.25')
                 ax.set(ylim=(-.3, len(angles)+.3), yticks=[0, len(angles)//2, len(angles)])
             axes[-1, 0].set_ylabel('NRHO visibility gate\nVisible runs')
-        for ax in axes.flat:
-            for boundary in boundaries:
-                ax.axvline(boundary, color='.68', ls='--', lw=.8, zorder=0)
+            for ax in axes.flat:
+                for boundary in boundaries:
+                    ax.axvline(boundary, color='.68', ls='--', lw=.8, zorder=0)
         for site, ax in enumerate(axes[0], start=1):
             ax.set_title(f'Lunar telescope {site}')
         for ax in axes[-1]:
             ax.set_xlabel('Elapsed time [days]')
-        axes[0, 0].set_xlim(0, day[-1])
+        axes[0, 0].set_xlim(0, variance_day[-1])
         fig.suptitle(title)
         finish(fig, out, filename)
 
