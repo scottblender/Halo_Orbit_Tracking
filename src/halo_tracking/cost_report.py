@@ -8,7 +8,7 @@ from . import cost_forecast as cf
 from .lso_course_plots import FIGURE_STYLE
 from .lso_diagnostics import pooled_acf
 from .lso_report_plots import BLUE, GREEN, RED, finish
-from .stationkeeping_diagnostics import acov, holm, segment_stats, stationarity, welch_bundle
+from .stationkeeping_diagnostics import holm, segment_stats, stationarity, welch_bundle
 
 
 @plt.rc_context(FIGURE_STYLE)
@@ -265,33 +265,17 @@ def sensor_noise_acf(report, dt_hours, alpha, out):
     return rejected, n
 
 
-@plt.rc_context(FIGURE_STYLE)
-def budget_error_acf(forecast, horizon, out):
-    """Check memory in held-out forecast errors using nonoverlapping targets."""
-    fig, ax = plt.subplots(figsize=(8.5, 3.4))
-    tests = []
-    for record, q in enumerate(forecast, 1):
-        error = (q['actual']-q['predicted'])[::horizon]
+def budget_error_whiteness(forecast, horizon):
+    """Test held-out forecast errors from nonoverlapping targets."""
+    p_values = []
+    for record in forecast:
+        error = (record['actual']-record['predicted'])[::horizon]
         lags = min(6, len(error)//5)
         if lags and np.ptp(error) > 0:
-            cov = acov(error, lags)
-            days = np.arange(1, lags+1)*horizon
-            p = acorr_ljungbox(error, lags=[lags], return_df=True)['lb_pvalue'].iloc[0]
-            tests.append((record, days, cov[1:]/cov[0], p))
-    adjusted = holm([p for _, _, _, p in tests]) if tests else np.array([])
-    colors = (BLUE, '#8b5200', '#008066')
-    for (record, days, rho, _), p_value in zip(tests, adjusted):
-        ax.plot(days, rho, '.-', color=colors[(record-1)%len(colors)],
-                label=f'Year {record} · adjusted p = {p_value:.3g}')
-    ax.axhline(0, color='.45', lw=.7)
-    ax.set(title=f'Forecast-error ACF · disjoint {horizon}-day windows',
-           xlabel='Lag [days]', ylabel='ACF')
-    if tests:
-        ax.set_xticks(np.unique(np.concatenate([days for _, days, _, _ in tests])))
-        ax.legend(frameon=False, fontsize=8, loc='upper left')
-    rejected = np.count_nonzero(adjusted < .05)
-    finish(fig, out, 'budget_error_acf')
-    return rejected, len(tests)
+            result = acorr_ljungbox(error, lags=[lags], return_df=True)
+            p_values.append(result['lb_pvalue'].iloc[0])
+    adjusted = holm(p_values) if p_values else np.array([])
+    return np.count_nonzero(adjusted < .05), len(p_values)
 
 
 @plt.rc_context(FIGURE_STYLE)

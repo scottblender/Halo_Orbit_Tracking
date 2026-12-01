@@ -199,39 +199,50 @@ selected, candidates = cf.compare_models(records)
 
 '''.strip()),
 ("md", r'''
-## 5. Validate — do the inputs explain future burn cost?
+## 5. Validate — how accurate is the five-day forecast?
 
 **Purpose.** Check whether the frozen forecast beats a constant budget on unseen trajectories.
 
-**Reason.** Compare MAE on common dates. The input–output CCF shows which earlier features track realized cost. The input–residual CCF shows which features still track error. Because daily windows overlap, treat those associations as descriptive.
-'''.strip()),
+**Reason.** Compare mean absolute error (MAE) on common dates. In the scatter plot, points near the diagonal have small errors.
+'''),
 ("code", r'''
 test = cf.test_forecasts(selected, records['test'])
 horizon_scores = cf.compare_test_horizons(candidates, records['test'])
 table(['Operational system lag [days]', 'Frozen model', 'Test MAE [m/s]', 'Constant MAE [m/s]', 'Interval coverage'],
       [(h, name, f'{mae:.3f}', f'{constant:.3f}', f'{coverage:.0%}')
        for h, name, mae, constant, coverage in horizon_scores])
-ccf_rows = cr.causal_ccfs(records['training'], test, selected['horizon'], OUT/'figures')
-table(['Feature', 'Peak cost lead [day]', 'Cost CCF', 'Peak error lead [day]', 'Error CCF'], ccf_rows)
 cr.forecast_validation(test, OUT/'figures')
 '''),
 ("md", r'''
-**Answer.** Yes, for short-window forecasting under this guidance policy. At five days the held-out MAE is **0.031 m/s** versus **0.051 m/s** for the constant budget on common dates. Phase has the strongest input–cost correlation, with a peak magnitude of **0.77** for sine of phase. Velocity uncertainty still has an input–residual peak of **0.26** in magnitude.
+**Answer.** On common dates the five-day forecast reduces held-out MAE from **0.051 to 0.031 m/s**, about **40%**. The forecast is useful for budgeting under the tested guidance policy.
 '''),
 ("md", r'''
-### Do forecast errors carry over between budget windows?
+### Check G — do any inputs still track forecast error?
 
-**Purpose.** Check whether the forecast leaves temporal structure in held-out errors.
+**Purpose.** Check the fitted input–output relation, called $G$ in system identification.
 
-**Reason.** The error is realized cost minus forecast cost. Disjoint windows share no burns, so their ACF measures error dependence without shared targets. Adjusted Ljung–Box p-values summarize the evidence across the tested lags.
+**Reason.** Read the input–residual CCF against the input–output CCF. If the forecast captures the input–output relation, earlier inputs should have little association with the remaining errors. Positive lead means the input came first. The daily forecast windows overlap, so these CCF peaks are descriptive.
 '''),
 ("code", r'''
-rejected, eligible = cr.budget_error_acf(test, selected['horizon'], OUT/'figures')
-table(['Significance level', 'Eligible years', 'Ljung–Box rejections'],
-      [('5%', eligible, rejected)])
+ccf_rows = cr.causal_ccfs(records['training'], test, selected['horizon'], OUT/'figures')
+table(['Feature', 'Peak cost lead [day]', 'Cost CCF', 'Peak error lead [day]', 'Error CCF'], ccf_rows)
 '''),
 ("md", r'''
-**Answer.** Years 1 and 3 show serial dependence in their five-day budget forecast errors. At 10 days, errors tend to swing in opposite directions. At 20 days, the errors in Years 1 and 3 tend to move in the same direction. The p-values test the set of lags for each year. These are patterns in forecast error after fitting.
+**Answer.** Sine of phase has the strongest input–cost association, with peak magnitude **0.77**. Velocity uncertainty has the strongest remaining input–residual association, with peak magnitude **0.26**. This flags a possible gap in $G$. A dependence-aware significance test would be needed for a formal pass or fail.
+'''),
+("md", r'''
+### Check H — are the forecast residuals white?
+
+**Purpose.** Check whether the budget forecast leaves serially correlated errors.
+
+**Reason.** In system identification, $H$ describes how disturbances enter the modeled output. Here the regression has no fitted noise dynamics, so the whiteness check tests whether that simplification is adequate. Ljung–Box tests serial correlation in errors from disjoint five-day windows, which share no burns.
+'''),
+("code", r'''
+rejected, eligible = cr.budget_error_whiteness(test, selected['horizon'])
+print(f'Adjusted Ljung–Box at 5%: {rejected} of {eligible} years rejected.')
+'''),
+("md", r'''
+**Answer.** The white-error assumption fails in **two of three** held-out years. The budget residuals still contain temporal structure. Notebook 01 separately checks the whiteness of the injected LSO sensor noise.
 '''),
 ("md", r'''
 ## 6. Use the model — does station-keeping hold the corridor, and what is the annual cost?
@@ -281,7 +292,8 @@ table(['Years inside the sampled corridor', 'Annual Δv MAE [m/s]'],
 | Invertibility | The scalar total cannot uniquely recover the input state or burn sequence. |
 | Lag and order | A 5-day operational lag and the current-input regression give the best supported budget over the tested windows. Forecasts update daily under the tested guidance policy. |
 | Sensor noise | White LSO sensor noise is the only injected random disturbance during the station-keeping run. Its temporal whiteness check passes. |
-| Forecast residuals | Errors retain serial dependence in two of three held-out years, so a white forecast-error assumption is inadequate for those years. |
+| Check G | Velocity uncertainty retains the largest descriptive input–residual CCF peak, with magnitude 0.26. |
+| Check H | The white forecast-error assumption fails in two of three held-out years. |
 ''')
 ]
 
