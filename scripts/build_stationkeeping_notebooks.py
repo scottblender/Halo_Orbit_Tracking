@@ -215,9 +215,6 @@ The noise path **$H$** includes additive sensor noise $v_{j,k}$. The simulator a
 
 The simulator uses nonlinear orbit dynamics and a nonlinear angle observation map. The predictor linearizes about the nominal orbit. Keep the state-transition and observation matrices indexed by phase, and use the visible angle rows at each epoch.
 '''),
-('code', '''
-plots.diagram(orbit,OUT/'figures')
-'''),
 ('md', r'''
 ### Verify the simulated sensor noise
 
@@ -226,6 +223,13 @@ The experiment injects independent, zero-mean noise after the line-of-sight calc
 ('code', '''
 evidence.sensor_noise_acf(matched_angles, orbit.sigma_angle / sk.ARCSEC,
                           orbit.settings['residual_lags'], OUT/'figures')
+sensor = ld.residual_report(matched_angles['Sensor noise'], training.u, orbit.settings['residual_lags'])
+tests = sensor['eligible_whiteness_tests']
+rejected = np.count_nonzero(sensor['ljung_box_holm_p'] < orbit.settings['alpha'])
+display(Markdown(f'**Sensor noise whiteness.** Ljung–Box rejects {rejected}/{tests} eligible '
+                 'runs after Holm adjustment. The experiment finds no detectable serial structure '
+                 'in the recovered sensor noise at the tested lags.' if not rejected else
+                 f'**Sensor noise whiteness.** {rejected}/{tests} runs reject after Holm adjustment.'))
 '''),
 ('md', r'''
 ### Check the physical response
@@ -245,16 +249,7 @@ Use six departure states, three position and three velocity components. The burn
 
 ## 4. Estimate — run the unit-gain predictor
 
-Run the LSO filter with the physical state-transition and observation maps. It updates the state when angles are visible and propagates it through gaps. The training state plots describe the reconstructed departure. They provide an additional stationarity check alongside the observed-angle results.
-'''),
-('code', '''
-plots.inputs_outputs(orbit,training,OUT/'figures')
-names=['r x','r y','r z','v x','v y','v z']
-stationarity_rows=[sd.stationarity(training.y[0,:,c],names[c]) for c in range(6)]
-table(['Channel','ADF p','KPSS p*','Joint reading'],[(r['channel'],f"{r['adf_p']:.3g}",f"{r['kpss_p']:.3g}",r['reading']) for r in stationarity_rows])
-print('* KPSS table-bound warnings are retained in the saved report.')
-(OUT/'stationarity.json').write_text(json.dumps(stationarity_rows,indent=2)+'\\n')
-plots.stationarity(orbit,training,stationarity_rows,OUT/'figures')
+Run the LSO filter with the physical state-transition and observation maps. It updates the state when angles are visible and propagates it through gaps. The measured-angle diagnostics above describe the optical experiment. The forecast study assesses stationarity of the reconstructed state inputs.
 '''),
 ('md', r'''
 ## 5. Validate — held-out baseline innovations
@@ -290,7 +285,7 @@ np.savez_compressed(OUT/'uncontrolled.npz',day=no_day,output=no_y)
 
 **Structure and orders.** Nonlinear propagation and sightline geometry motivate a phase-dependent six-state predictor. The local impulse sensitivity varies with phase, and the dominant Floquet multiplier has magnitude about 3.05. Those are direct checks of time variation and open-loop instability. They answer different questions from stationarity of the observed angles.
 
-**Validation and use.** The simulator injects white noise at the sensor. The truth-subtracted noise comparison checks that procedure, and the unit-gain baseline leaves no detectable burn-related or serial structure in the eligible validation innovations at the tested lags. It is a reference for identifying the gains in Notebook 02. The uncontrolled propagation motivates corrective burns. For a reliable single frequency-response description, return to the experiment and collect more independent excitation records over comparable phase intervals.
+**Validation and use.** The simulator injects white noise at the sensor. The truth-subtracted noise comparison checks that procedure, and the unit-gain baseline leaves no detectable burn-related or serial structure in the eligible validation innovations at the tested lags. The rolling cost study uses the same navigation architecture and a global gain fit calibrated from the open-loop training arcs. The uncontrolled propagation motivates corrective burns. For a reliable single frequency-response description, return to the experiment and collect more independent excitation records over comparable phase intervals.
 '''),
 ('code', '''
 response=np.linalg.norm(diagnostics['impulse_sensitivity'],axis=(1,2))
@@ -304,8 +299,8 @@ display(Markdown(f'**Nonlinearity.** The median dimensionless STM mismatch acros
                  f'{error[-1]:.2e} at {amplitude[-1]:g} km perturbation scale.'))
 display(Markdown(f'**Measured angles.** KPSS rejects level stationarity at 5% for '
                  f'{nonstationary or "no angles in the selected runs"}.'))
-support=sum(r['adf_p']<.05 and r['kpss_p']>=.05 for r in stationarity_rows)
-display(Markdown(f'**Observed evidence:** horizon sensitivity varies by a factor of {response.max()/response.min():.2g} across phase, the largest one-orbit multiplier is {radius:.3g}, and {support}/6 reconstructed state channels give the ADF/KPSS combination supporting level stationarity.'))
+display(Markdown(f'**Phase sensitivity.** Horizon sensitivity varies by a factor of '
+                 f'{response.max()/response.min():.2g}. The dominant Floquet multiplier is {radius:.3g}.'))
 display(Markdown('**Stability conclusion:** '+('the multiplier outside the unit circle identifies a locally unstable mode, and the extended uncontrolled trajectory shows its finite-time consequences.' if radius>1.001 else 'these multiplier calculations do not robustly resolve instability.')))
 '''),
 ('md', r'''
@@ -324,227 +319,96 @@ course.measured_frf(angle_spectra[short], short, fs, threshold, OUT/'figures')
 
 MODEL = [
 ('md', r'''
-# 2. Can lunar angle measurements support halo-orbit station-keeping?
+# 2. How much Δv should we budget for the next station-keeping window?
 
-Three simulated **lunar surface observatories (LSOs)** track a spacecraft in a near-rectilinear halo orbit (NRHO). Each visible LSO reports two line-of-sight angles: right ascension ($\alpha$) and declination ($\delta$). The estimator combines these observations with past burn commands to infer the spacecraft's **position and velocity departure** from the reference orbit. The planner uses that estimate to choose the timing and three-axis velocity change ($\Delta v$) of a corrective burn. The corridor allows up to **10 km** of position departure and **0.1 m/s** of velocity departure.
+At the beginning of each day, forecast the commanded $\Delta v$ over the next **5, 10, or 15 days**. The guidance policy maintains a sampled corridor of **10 km** position and **0.1 m/s** velocity departure when successful. Annual $\Delta v$ is a separate reporting quantity. Accumulate forecasts over disjoint windows to build the one-year rolling backtest.
 
-## 1. Experiment — excitation, sensors, and sampling
+## 1. Experiment — observe the guidance policy
 
-Use eight open-loop training trajectories, four validation trajectories, and four final test trajectories. Commands excite the three burn axes independently. The sensors return right ascension and declination only while each site is visible. Notebook 01 establishes nonstationary angle statistics, weak pooled coherence, and a phase-dependent impulse response. Here we estimate burn gains on the training arcs, use validation to compare orders, and reserve the test arcs for the final prediction and residual checks.
+Use the latest available post-update LSO navigation state at or before each integer-day forecast origin. Simulations start with independent draws of initial departure and sensor noise. All runs use the same extended LSO filter, the same single-burn planner, and global gains fitted on the independent open-loop optical training arcs. Record actual burn costs and sampled corridor violations. Keep entire rollouts in one split.
 '''),
 ('code', SETUP+'''
-orbit,data=sk.restore_study(ROOT,OUT/'data')
-alpha = orbit.settings['alpha']
-table(['Split','Independent trajectories','Seed range'],
-      [(name,len(rec.seeds),f'{rec.seeds[0]}–{rec.seeds[-1]}')
-       for name,rec in data.items()])
-print(f'Measurement cadence: {orbit.dt_s/3600:.2f} hours. Independent sensor noise: '
-      f'{orbit.cfg["measurement"]["angle_sigma_arcsec"]:g} arcsec per angle.')
+from halo_tracking import cost_forecast as cf
+from halo_tracking import cost_report as cr
+orbit, optical = sk.restore_study(ROOT, OUT/'data')
+gains = sk.fit_greybox(orbit, optical['training'])['gains']
+records = cf.generate_rollouts(ROOT, gains, OUT/'cost_rollouts')
+cr.forecast_diagram(OUT/'figures')
+table(['Split','Independent rollouts','Days per rollout','Seed range'],
+      [(split, len(group), f"{float(group[0]['duration']):g}",
+        f"{int(group[0]['seed'])}–{int(group[-1]['seed'])}") for split, group in records.items()])
 '''),
 ('md', r'''
-## 2. Structure — burn and noise paths
+### Check stationarity for every candidate feature
 
-
-- **Burn path ($G$).** The commanded burn $u_k$ changes velocity through actuator gains $g(\phi_k)$. Gravity propagates the resulting departure $e$ and the LSO geometry maps it to angles. The LSO measurement at epoch $k$ comes before the burn at $k$, so the first affected sampled angle is at $k+1$.
-- **Noise path ($H$).** The simulator adds independent Gaussian sensor noise ($1$ arcsec standard deviation) to each ideal angle and then applies the visibility mask. The filter also allows state prediction uncertainty through $Q$, including burn uncertainty in the annual extended filter. A state disturbance can propagate into future angles, even when the sensor noise itself is white.
-
-$$
-e_{k+1}=A_k e_k+B_k\operatorname{diag}(g(\phi_k))u_k+w_k,\qquad
-z_{j,k}-\bar z_{j,k}\approx C_{j,k}e_k+v_{j,k}.
-$$
-
-$A_k$ is the state-transition matrix (STM) that propagates a small departure for one sample. $B_k$ maps the burn through that step. $C_{j,k}$ is the local slope of the sightline angles with respect to the departure. The filter uses only its visible rows. The nonlinear simulation supplies the spacecraft truth for scoring and generating synthetic observations. The fit uses the measured angles and commands. A grey box is appropriate because the orbit and sensor geometry give $A_k$, $B_k$ and $C_{j,k}$ directly, leaving the actuator gains to be estimated from data.
-'''),
-('md', r'''
-## 3. Orders — compare the gain parameterizations
-
-Keep the physical six-state dimension and one-sample burn-to-angle timing in all candidates. Compare the complexity of the gain law with **3 coefficients** for global gains, **9** for three phase windows, and **18** for six phase windows. The periodic laws interpolate between phase knots with wraparound. All candidates use the same phase-dependent state-transition and measurement geometry.
-
-Compare unsmoothed fits on the same training epochs by nominal BIC. The criterion is $2J+d\log N$, where $J$ is half the standardized innovation sum of squares, $d$ is the gain coefficient count, and $N$ is the number of epochs with measurements. The common innovation covariance schedule makes the log-determinant cancel. The independent validation trajectories provide a second check through one-step innovation RMS. The test trajectories enter only after this comparison.
-
-## 4. Estimate — fit gains by prediction error
-
-Following Lecture 3, identify the class, criterion, and solver before reading the fit results.
-
-| Model class | Criterion | Solver |
-| --- | --- | --- |
-| Phase-indexed six-state STM and three global coefficients | Sum of squared standardized one-step innovations | Bounded least squares |
-| Same STM with gains interpolated between phase knots | Same data loss, with an optional cyclic smoothness penalty | Bounded linear least squares |
-
-For Lecture 4, write the standardized innovation stack as $e(g)=e(g_0)+J(g-g_0)$. With the covariance schedule fixed, the predictor is affine in the gain coefficients even though the simulator propagates nonlinear dynamics. Inspect the singular values of $J$ to see which parameter combinations the training data constrain.
-
-For Lecture 5, the Gaussian working model with a common fixed covariance schedule gives a negative log-likelihood equal to half the standardized squared error plus terms independent of the gains. The smoothness penalty is an added modeling choice for the periodic fit. The held-out density and ACF comparison below checks distribution shape and serial dependence separately.
-
-Estimate each gain law from the eight training trajectories by minimizing one-step angular innovations standardized by their joint predicted covariance. This is a weighted prediction-error fit using measured angles and commanded burns. Evaluate unsmoothed candidates for selection, and retain the smoothed six-window fit as the periodic comparison for the final test and annual trial.
+The plots show each feature's mean and standard deviation across independent training rollouts. The band shows spread across rollouts. Test stochastic features one rollout at a time, using ADF for the unit-root null and KPSS for the level-stationarity null. A KPSS rejection is evidence against level stationarity for the named feature in that rollout. The sine and cosine of phase are deterministic by construction, so their periodicity is shown directly.
 '''),
 ('code', '''
-global_fit=sk.fit_greybox(orbit,data['training'])
-fit=sk.fit_periodic_greybox(orbit,data['training'],
-    windows=orbit.settings['periodic_gain_windows'],
-    smoothing=orbit.settings['periodic_gain_smoothing'])
-gains=fit['gains']
-models={'Global gains':global_fit['gains'],'Periodic gains':gains}
-table(['Phase [deg]','X gain','Y gain','Z gain'],
-      [(f'{phase:.0f}',*(f'{value:.4f}' for value in local))
-       for phase,local in zip(fit['knot_phase_deg'],fit['knot_gains'])])
-print('Global gains:',global_fit['gains'])
-evidence.gain_sensitivities(global_fit, fit, OUT/'figures')
-
-def save_fit(name, result):
-    values={k:v.tolist() if isinstance(v,np.ndarray) else v for k,v in result.items()}
-    (OUT/name).write_text(json.dumps(values,indent=2)+'\\n')
-
-save_fit('greybox_fit.json',fit)
-save_fit('global_greybox_fit.json',global_fit)
-
-training = data['training']
-window_counts = sorted({3, fit['windows']})
-n_epochs = int(training.visible.any(axis=-1).sum())
-candidates = [('Global',3,global_fit['cost'],global_fit['gains'])]
-for windows in window_counts:
-    candidate = sk.fit_periodic_greybox(orbit, training, windows=windows, smoothing=0)
-    candidates.append((f'{windows} phase windows',3*windows,
-                       candidate['training_cost'],candidate['gains']))
-selection = []
-for name, d, cost, candidate_gains in candidates:
-    validation = sk.predict(orbit, data['validation'], candidate_gains)['standardized']
-    selection.append(dict(model=name, d=d, training_sum_squares=2*cost,
-                          bic_relative=2*cost+d*np.log(n_epochs),
-                          validation_rms=float(np.sqrt(np.nanmean(validation**2)))))
-best = min(selection,key=lambda r:r['bic_relative'])
-table(['Training candidate','Gain coefficients','Training sum of squares','ΔBIC','Validation RMS [standardized]'],
-      [(r['model'],r['d'],f"{r['training_sum_squares']:.1f}",
-        f"{r['bic_relative']-best['bic_relative']:.2f}",f"{r['validation_rms']:.3f}") for r in selection])
-best_validation = min(selection,key=lambda r:r['validation_rms'])
-display(Markdown(f"**Model selection.** The lowest nominal BIC is **{best['model']}**. "
-                 f"The lowest validation innovation RMS is **{best_validation['model']}**. "
-                 "Lower BIC favors explaining the data with fewer gain coefficients. "
-                 "The validation score checks how well those gains predict angles on new trajectories."))
-(OUT/'gain_model_selection.json').write_text(json.dumps(selection,indent=2)+'\\n')
+rows = cr.feature_moments(records['training'], OUT/'figures')
+table(['Feature','ADF rejections','KPSS rejections','Reading at 5%'], rows)
+cr.spectral_screen(records['training'], OUT/'figures')
 '''),
 ('md', r'''
-## 5. Validate — independent test trajectories
+## 2. Structure — predict the cost of a fixed horizon
 
-Freeze the fitted candidates, then compare one-step prediction, free simulation, and residuals on the same four test trajectories.
-'''),
-('md', r'''
-### Check one-step prediction and free simulation
+The output is $\sum\|\Delta\mathbf v_k\|$ for burns in the half-open window $[t,t+H)$. It is the cost that this fixed guidance policy incurs, including costs in windows where the policy fails the corridor. Record failures separately. The predictors use signed position and velocity departures, position and velocity uncertainty $\sqrt{\mathrm{tr}(P_{\rm pos})}$ and $\sqrt{\mathrm{tr}(P_{\rm vel})}$, and sine and cosine of phase. The uncertainty summaries retain the marginal spread. Cross-covariance entries are outside this candidate feature set.
 
-Compare each model's state estimate against the simulator's truth. The free prediction uses the first angular update and the known burn commands, then coasts without more angles. The updated estimate uses angles every time an LSO is visible. The angular RMSE below is the one-step error **before** using that epoch's measurement.
+## 3. Orders — compare current-state and history models
+
+Compare a constant budget, departure alone, departure plus phase, all current features, and all current features plus executed burn cost over the preceding five days. Early forecasts use the history available since rollout start. That extra feature tests one form of memory. The forecast horizon controls how far forward we predict, and the daily update cadence controls when forecasts are issued.
+
+## 4. Estimate — select on training and validation rollouts
+
+Fit least squares on nonoverlapping training windows. Use nominal Gaussian BIC to compare orders **within each horizon**. Consecutive windows in one rollout can still be dependent, so use BIC as a complexity diagnostic. Compare validation MAE relative to the corresponding constant budget on common forecast dates. Treat scores within one percentage point of the best baseline-relative MAE as comparable. Within that tolerance, prefer a shorter horizon and then lower BIC. Estimate the 90% forecast interval from the validation errors. Nonnegative forecasts enforce the physical cost bound.
 '''),
 ('code', '''
-scores={model:{split:sk.prediction_scores(orbit,rec,model_gains) for split,rec in data.items()}
-        for model,model_gains in models.items()}
-table(['Split','Model','Angular RMSE [arcsec]','Navigation position RMSE [km]','Navigation velocity RMSE [m/s]'],
-      [(split,model,f"{q['angular_innovation_rmse_arcsec']:.3g}",
-        f"{q['navigation']['position_rmse_km']:.3g}",f"{q['navigation']['velocity_rmse_m_s']:.3g}")
-       for model,result in scores.items() for split,q in result.items() if split != 'training'])
-(OUT/'prediction_scores.json').write_text(json.dumps(scores['Periodic gains'],indent=2)+'\\n')
-(OUT/'model_comparison_scores.json').write_text(json.dumps(scores,indent=2)+'\\n')
-test=data['test']
-predictions={label:(sk.predict(orbit,test,local),sk.predict(orbit,test,local,free_run=True))
-             for label,local in models.items()}
-pred,free=predictions['Periodic gains']
-plots.compare_heldout(orbit,test,predictions,OUT/'figures')
-np.savez_compressed(OUT/'test_predictions.npz',**pred,free_simulation=free['navigation'])
-for label, q in scores.items():
-    pos = q['test']['navigation']['position_rmse_km']
-    coast = q['test']['free_run']['position_rmse_km']
-    display(Markdown(f"**{label}.** Test position RMSE is {pos:.3f} km with angle updates "
-                     f"and {coast:.3f} km in free prediction."))
+selected, candidates = cf.compare_models(records)
+table(['Horizon [days]', 'Model', 'ΔBIC within horizon', 'Validation MAE [m/s]', 'MAE / constant'],
+      [(q['horizon'], q['name'], f"{q['delta_bic']:.1f}", f"{q['validation_mae']:.4f}",
+        f"{q['relative_mae']:.2f}") for q in candidates])
+history = [q for q in candidates if q['name'] == 'Current + burn history']
+current = [q for q in candidates if q['name'] == 'Current inputs']
+chosen_now = next(q for q in current if q['horizon'] == selected['horizon'])
+chosen_history = next(q for q in history if q['horizon'] == selected['horizon'])
+history_change = chosen_now['validation_mae']-chosen_history['validation_mae']
+display(Markdown(f"**Selection.** Use {selected['name'].lower()} for {selected['horizon']} days. "
+                 f"Its validation MAE is {selected['relative_mae']:.1%} of the constant budget's. "
+                 f"Adding five-day burn history changes MAE at this horizon by "
+                 f"{-history_change:+.5f} m/s (history model minus current-input model)."))
 '''),
 ('md', r'''
-### Check the burn path $G$ and noise path $H$
+## 5. Validate — test on unseen one-year rollouts
 
-An **innovation** is a measured angle minus its one-step prediction. For this check, the filter standardizes the innovations jointly using its predicted covariance, including correlations among visible angles at the same epoch. These standardized coordinates can mix visible angles, so the whiteness check refers to predictor coordinates. Use the same standardized residuals in both panels. The simulated sensor injection is established in Notebook 01.
-
-- **$G$ | Do past burns explain part of the prediction error?** Compare the CCF stems with the gray simultaneous limit. It comes from the largest pair-count-scaled CCF across all tested axes, coordinates and delays in each randomized-command draw. A crossing corresponds to a model-wide $p<0.05$ and gives evidence of a remaining burn-related error. The reference conditions on the observed residuals and visibility. Delay 1 pairs $u_k$ with the innovation at $k+1$.
-- **$H$ | Do prediction errors retain serial structure?** The gray ACF band is pointwise, so isolated crossings can occur under whiteness. Use the Holm-adjusted Ljung–Box tests for the decision across all eligible trajectory–coordinate runs. A rejection flags remaining serial structure and motivates checking the predictor or its uncertainty model.
+Use the selected model and its same-horizon constant benchmark. Check causal input–output correlation against realized future cost and input–residual correlation against forecast error. Positive lead means the feature occurs earlier. Overlapping daily windows and orbital phase can induce correlations, so treat the CCF peaks as descriptive. Compare the frozen models for all three horizons again on common test dates. Report the chosen model on all its eligible test windows in the scatter plot. The sensor-whiteness test belongs to Notebook 01.
 '''),
 ('code', '''
-reports={label:ld.residual_report(updated['standardized'],test.u,orbit.settings['residual_lags'])
-         for label,(updated,_) in predictions.items()}
-residual=reports['Periodic gains']
-evidence.residual_example(reports['Global gains'], alpha, OUT/'figures')
-decisions = residual_table(reports, alpha)
-diagnostic_rows = [dict(model=model, **decision) for model, decision in decisions.items()]
-max_delay = diagnostic_rows[0]['max_command_lag_samples']
-print(f'The CCF screen covers delays 1–{max_delay} samples. '
-      'The Ljung–Box test requires at least 24 consecutive samples.')
-(OUT/'gain_model_diagnostics.json').write_text(json.dumps(diagnostic_rows,indent=2)+'\\n')
-np.savez_compressed(OUT/'residual_checks.npz',**{k:v for k,v in residual.items() if isinstance(v,np.ndarray)})
-(OUT/'optical_residual_summary.json').write_text(json.dumps({k:v for k,v in residual.items() if not isinstance(v,np.ndarray)},indent=2)+'\\n')
+test = cf.test_forecasts(selected, records['test'])
+baseline = next(q for q in candidates if q['name'] == 'Constant budget' and q['horizon'] == selected['horizon'])
+reference = cf.test_forecasts(baseline, records['test'])
+horizon_scores = cf.compare_test_horizons(candidates, records['test'])
+table(['Horizon [days]', 'Frozen model', 'Test MAE [m/s]', 'Constant MAE [m/s]', 'Interval coverage'],
+      [(h, name, f'{mae:.3f}', f'{constant:.3f}', f'{coverage:.0%}')
+       for h, name, mae, constant, coverage in horizon_scores])
+ccf_rows = cr.causal_ccfs(records['training'], test, selected['horizon'], OUT/'figures')
+table(['Feature', 'Peak cost lead [day]', 'Cost CCF', 'Peak error lead [day]', 'Error CCF'], ccf_rows)
+cr.forecast_validation(test, reference, OUT/'figures')
 '''),
 ('md', r'''
-### Check the Gaussian working model
+## 6. Use the model — accumulate a one-year budget
 
-Use a common standard-normal reference for the known sensor noise and the covariance-standardized held-out innovations. The histogram asks whether the spread and shape match the assumed distribution. The ACF asks whether errors remain related across lags. In this coordinate, the recovered noise has a standardized SD of 0.97 and the innovation has an SD of 1.17, so the fitted predictor leaves more scatter than its predicted covariance suggests. Read the difference in spread as a covariance calibration check. Use the preceding H decision for serial dependence.
+Issue the displayed budget forecasts at disjoint window starts. At each start use the latest available information, then add only that window's forecast. Fit a direct model for the final partial window using the same feature set. The cumulative forecast is a rolling backtest with information updates throughout the year. Corridor outcomes refer to the simulated guidance policy.
 '''),
 ('code', '''
-evidence.noise_likelihood_check(orbit, test, predictions['Global gains'][0]['standardized'],
-                                orbit.settings['residual_lags'], OUT/'figures')
-'''),
-('md', r'''
-## 6. Use the model — one-year station-keeping
-
-Guidance uses only the LSO-derived departure estimate, with state updates at every measurement sample and planner calls at every measurement sample (about 1.5 hours). Candidate burns are checked by nonlinear propagation. The one-year run reports sampled corridor performance and the cumulative commanded Δv from the actual simulated impulses.
-
-Both runs use the revised extended navigation filter and the same single-burn planner, which targets 30% of the corridor limits. The filter propagates the estimated state with nonlinear dynamics, recomputes its local STM and visible angle Jacobians, and accounts for impulse uncertainty. The initial departure, angle-noise seed and measurement cadence are fixed. The side-by-side plots isolate the choice of a global or periodic actuator gain fit for this simulated year.
-'''),
-('code', '''
-trials={model:sk.stationkeeping_trial(
-    orbit,model_gains, navigation='extended', seed=26960,
-    duration_days=orbit.settings['annual_horizon_days'],
-    planning_stride_steps=orbit.settings['annual_planning_stride_steps'],
-    stop_on_departure_cutoff=False)
-    for model,model_gains in models.items()}
-trial=trials['Periodic gains']
-comparison={model:result['summary'] for model,result in trials.items()}
-(OUT/'annual_model_comparison.json').write_text(json.dumps(comparison,indent=2)+'\\n')
-def annual_metric(value):
-    return '—' if value is None else f'{value:.3g}'
-table(['Gains with revised filter','Completed','First exit [day]','Peak position [km]',
-       'Peak velocity [m/s]','Burns','Commanded Δv [m/s]'],
-      [(model,'Yes' if q['completed'] else 'No',
-        'No exit' if q['first_sampled_exit_day'] is None else annual_metric(q['first_sampled_exit_day']),
-        annual_metric(q['maximum_position_km']),annual_metric(q['maximum_velocity_m_s']),
-        q['burns'],annual_metric(q['annual_delta_v_m_s']))
-       for model,q in comparison.items()])
-plots.compare_annual(orbit,trials,OUT/'figures')
-summary=trial['summary']
-table(['Metric','Observed value'],[(k,summary[k]) for k in ('completed','requested_duration_days','last_day','planning_stride_steps','planning_margin','maximum_position_km','maximum_velocity_m_s','all_evaluated_samples_inside','first_sampled_exit_day','burns','total_commanded_delta_v_m_s','annual_delta_v_m_s','visible_epoch_fraction')])
-np.savez_compressed(OUT/'closed_loop.npz',**{k:v for k,v in trial.items() if k!='summary'})
-(OUT/'closed_loop_summary.json').write_text(json.dumps(summary,indent=2)+'\\n')
-for model, q in comparison.items():
-    exit_day = q['first_sampled_exit_day']
-    if exit_day is not None:
-        reading = (f'First corridor violation on day {exit_day:.2f}. '
-                   'Cumulative commanded Δv includes burns after the violation.')
-    elif q['completed']:
-        reading = 'Every evaluated sample stayed inside both corridor limits for the full year.'
-    else:
-        reading = 'The run ended before the full year without an observed corridor violation.'
-    display(Markdown(f'**{model}.** {reading}'))
-display(Markdown('The paired comparison uses one starting departure and one observation-noise seed.'))
-'''),
-('md', r'''
-### Conclusion and identification-loop decision
-
-**Structure.** The phase-dependent impulse response established in Notebook 01 motivates keeping the phase-indexed dynamics in both fits. The comparison here tests whether the gain coefficients themselves need to vary with phase.
-
-**Orders and estimate.** The three-coefficient global gain model minimizes nominal BIC. The nine- and eighteen-coefficient fits reduce the training loss, with $\Delta\mathrm{BIC}$ of 34.4 and 84.4. The best validation RMS has little separation from the three-window fit at the displayed precision. Retain the simpler gain law and compare it with the smoothed periodic fit under the same conditions.
-
-**Validation.** On independent tests, both gains give about 0.37 km updated position RMSE. The command–innovation screens give $p=0.715$ and $0.620$ for global and periodic gains, with 0 of 24 adjusted Ljung–Box rejections for either fit. These checks support one-step prediction over the observed lags and visibility intervals. Free-propagation errors and annual corridor performance come from separate checks.
-
-**Use and loop-back.** In the paired example, global gains stay within the sampled corridor for the year and command 6.47 m/s. The periodic-gain case exits the velocity corridor near day 91.8 and commands 6.61 m/s over the simulated year. Use the global fit as the baseline for this application. The periodic case sends the control comparison back to validation over additional starting departures and noise realizations. A detectable burn–innovation pattern would send identification back to the gain law or excitation design. Detectable serial structure would send it back to the disturbance or measurement model.
-'''),
-('md', r'''
-## Supporting channel figures
-
-Check what the worked residual figure shows across all eligible predictor coordinates and both gain models.
-'''),
-('code', '''
-course.residual_checks(reports, 'heldout', alpha, OUT/'figures')
+years = cf.annual_backtest(selected, records['training'], records['test'])
+table(['Held-out seed','Realized annual Δv [m/s]','Rolling annual Δv [m/s]','Corridor outcome'],
+      cr.annual_cost(years, OUT/'figures'))
+annual = dict(horizon=int(selected['horizon']), model=selected['name'],
+              final_window=float(years[0]['final_window']),
+              rollouts=[dict(seed=q['seed'], edges=q['days'].tolist(), realized=q['actual'].tolist(),
+                             forecast=q['predicted'].tolist(),
+                             first_exit=None if q['first_exit'] is None else float(q['first_exit']))
+                        for q in years])
+(OUT/'rolling_cost_summary.json').write_text(json.dumps(annual, indent=2)+'\\n')
 ''')]
 
 

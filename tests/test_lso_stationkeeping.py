@@ -187,3 +187,33 @@ def test_ccf_simultaneous_limit_matches_monte_carlo_decision():
         crossing = np.any(abs(report['ccf']) > ccf_limit)
         assert crossing == (report['ccf_global_p'] < .05)
     assert crossing
+
+
+
+def test_forecast_windows_keep_burns_on_one_side_of_each_boundary():
+    from halo_tracking.cost_forecast import FEATURES, window_data
+
+    record = {'start': np.arange(4.), 'duration': 3.,
+              'x': np.zeros((4, len(FEATURES))),
+              'burn_day': np.array([0., .2, 1., 2.]),
+              'cumulative': np.array([0., 2., 3., 7., 10.]),
+              'exit_samples': np.array([1.5])}
+    start, _, cost, violated = window_data(record, 1.)
+    np.testing.assert_array_equal(start, [0., 1., 2.])
+    np.testing.assert_array_equal(cost, [3., 4., 3.])
+    np.testing.assert_array_equal(violated, [False, True, False])
+
+
+def test_annual_backtest_covers_full_year_including_partial_window():
+    from halo_tracking.cost_forecast import FEATURES, annual_backtest, fit_cost
+
+    x = np.zeros((366, len(FEATURES)))
+    record = {'seed': 5, 'start': np.arange(366.), 'duration': 365.25, 'x': x,
+              'burn_day': np.arange(.1, 366., 1.), 'cumulative': np.arange(367.),
+              'exit_samples': np.empty(0)}
+    model = fit_cost([record], 15, 'Constant budget')
+    result, = annual_backtest(model, [record], [record])
+    assert result['days'][-1] == 365.25
+    assert result['final_window'] == 5.25
+    assert result['actual'][-1] == 366.
+    assert result['first_exit'] is None
