@@ -47,6 +47,7 @@ def feature_moments(records, out):
     for ax in (axes[3, 0], axes[3, 1], axes[2, 2]):
         ax.tick_params(labelbottom=True)
     fig.supxlabel('Elapsed time [days]', fontsize=10)
+    fig.suptitle('Forecast features over time across training runs')
     finish(fig, out, 'cost_feature_moments')
     return rows
 
@@ -93,7 +94,7 @@ def feature_segment_moments(records, out):
         handles, labels = axes.flat[0].get_legend_handles_labels()
         key.legend(handles, labels, title='Training seed', frameon=False,
                    loc='center', fontsize=8, ncol=2)
-        fig.suptitle(f'Segment {label.lower()} · departure from record average in band units')
+        fig.suptitle(f'Forecast feature {label.lower()} across four training segments')
         fig.supxlabel('Consecutive segment', fontsize=10)
         finish(fig, out, f'cost_segment_{label.lower()}')
 
@@ -115,6 +116,7 @@ def feature_acfs(records, out):
     for ax in (axes[3, 0], axes[3, 1], axes[2, 2]):
         ax.tick_params(labelbottom=True)
     fig.supxlabel('Lag [days]', fontsize=10)
+    fig.suptitle('Autocorrelation of daily forecast features')
     finish(fig, out, 'cost_feature_acfs')
     return rho
 
@@ -150,6 +152,7 @@ def spectral_screen(records, out):
                xticks=[0, 3, 7, 11, 15], xticklabels=[f'{f[i]:.2f}' for i in [0,3,7,11,15]],
                xlabel='Frequency [cycles/day]')
         fig.colorbar(im, ax=ax, shrink=.8, pad=.02)
+    fig.suptitle('Frequency relationships between forecast features and daily burn cost')
     finish(fig, out, 'cost_welch_screen')
 
 
@@ -180,12 +183,14 @@ def budget_ccfs(test, model, out):
             rows.append((name, cost_lead, c[cost_lead], error_lead, e[error_lead]))
     axes.flat[-1].axis('off')
     handles, labels = axes.flat[0].get_legend_handles_labels()
-    fig.legend(handles, labels, frameon=False, loc='upper center', ncol=2)
+    fig.suptitle('Feature correlations with actual burn totals and forecast errors')
+    fig.legend(handles, labels, frameon=False, loc='upper center',
+               bbox_to_anchor=(.5, .96), ncol=2)
     for ax in axes[:, 0]:
         ax.set_ylabel('Correlation')
     axes[2, 2].tick_params(labelbottom=True)
     fig.supxlabel('Days from feature measurement to forecast start', fontsize=10)
-    fig.tight_layout(rect=(0, 0, 1, .95), pad=1.4)
+    fig.tight_layout(rect=(0, 0, 1, .91), pad=1.4)
     finish(fig, out, 'cost_input_residual_ccf', apply_layout=False)
     return rows
 
@@ -203,7 +208,8 @@ def forecast_validation(test, last_origin, horizon, out):
         use = outside == bad
         if use.any():
             ax.scatter(actual[use], prediction[use], s=12, alpha=.52, color=color, label=label)
-    ax.set(xlabel=f'Actual {horizon}-day burn total [m/s]',
+    ax.set(title=f'Predicted versus actual {horizon}-day burn totals',
+           xlabel=f'Actual {horizon}-day burn total [m/s]',
            ylabel=f'Predicted {horizon}-day burn total [m/s]',
            xlim=(0,lim), ylim=(0,lim), aspect='equal')
     ax.legend(frameon=False, fontsize=8)
@@ -235,7 +241,7 @@ def annual_cost(years, test, limits, out):
                     xytext=(-4, 4), textcoords='offset points', ha='right', color=RED, fontsize=8)
     position.legend(frameon=False, fontsize=8, ncol=len(years), loc='lower left',
                     bbox_to_anchor=(0, 1.01))
-    position.set_title('Daily peak deviations from the planned orbit', pad=25)
+    position.set_title('Daily corridor departures and cumulative burn cost', pad=25)
     cost.set(xlabel='Elapsed time [day]', ylabel='Cumulative burn total [m/s]',
              xlim=(0, years[0]['days'][-1]))
     cost.plot([], [], color='.3', label='Actual commands')
@@ -269,6 +275,7 @@ def sensor_noise_acf(report, dt_hours, alpha, out):
     axes[1, 1].set_xlabel(f'Lag [samples of {dt_hours:.2f} h]')
     n = report['eligible_whiteness_tests']
     rejected = np.count_nonzero(report['ljung_box_holm_p'] < alpha)
+    fig.suptitle('Autocorrelation of injected telescope angle errors')
     finish(fig, out, 'sensor_noise_acf')
     return rejected, n
 
@@ -321,4 +328,5 @@ def forecast_diagram(out):
     ax.text(.28,.31,'Executed burn',ha='center',color=BLUE,fontsize=9)
     ax.annotate('Sensor noise', xy=(.325,.775), xytext=(.325,.92), ha='center', va='center',
                 color=RED, fontsize=9, arrowprops={'arrowstyle':'->','color':RED,'lw':1.})
+    fig.suptitle('From telescope angles to a rolling station-keeping budget')
     finish(fig, out, 'rolling_forecast_block_diagram')

@@ -49,8 +49,8 @@ def raw_angle_overview(orbit, experiment, out):
     visible = experiment.visible.sum(axis=0)
     figures = (
         (False,
-         f'Angle mean and variance across {len(angles)} simulations', 'raw_telescope_angle_moments'),
-        (True, 'Angular variance · first-orbit detail', 'raw_telescope_variance_detail'),
+         f'Telescope angle means, variances, and visibility across {len(angles)} runs', 'raw_telescope_angle_moments'),
+        (True, 'First-orbit variance in telescope right ascension and declination', 'raw_telescope_variance_detail'),
     )
     for zoom, title, filename in figures:
         nrows = 2 if zoom else 5

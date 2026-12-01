@@ -51,9 +51,9 @@ INTRO = [
 
 ## Background — why does this orbit need station-keeping?
 
-**Purpose.** Check whether the spacecraft stays within the required position and velocity corridor without burns.
+**Purpose.** Check whether an uncorrected spacecraft stays within the position and velocity limits.
 
-**Reason.** The trajectory locates the reference orbit and lunar surface observatories. An uncontrolled propagation shows how a small initial departure grows, and the one-orbit state transition tests whether small perturbations can grow from orbit to orbit.
+**Reason.** Propagation measures how far the spacecraft drifts. The one-orbit state transition tests whether small departures can grow on successive orbits.
 '''),
 
 ("code", COMMON.strip()+'\n\n'+ r'''
@@ -75,11 +75,11 @@ table(['Largest one-orbit multiplier'], [(f'{radius:.2f}',)])
 
 ## 1. Experiment — what do the telescopes observe?
 
-Each simulated lunar telescope records **right ascension** and **declination**, two angles that locate the spacecraft on its sky. The first figure shows their mean and sample variance across the visualization runs at each observation time over three nominal orbits. The bottom row shows how many runs passed each telescope's visibility gate. The mean requires at least one visible run and the sample variance requires at least two. Dashed lines mark nominal orbit boundaries. The right-ascension statistics account for angle wrap.
+**Purpose.** See how the measured angles and visibility change around the orbit.
 
-Declination and visibility patterns recur near the same orbital phase. Right ascension is measured in inertial coordinates and can shift from one orbit to the next as the viewing geometry rotates.
+**Reason.** Each simulated lunar telescope records **right ascension** and **declination**, two angles that locate the spacecraft on its sky. The first figure shows their mean and sample variance across the visualization runs at each observation time over three nominal orbits. The bottom row shows how many runs passed each telescope's visibility gate. The mean requires at least one visible run and the sample variance requires at least two. Dashed lines mark nominal orbit boundaries. The right-ascension statistics account for angle wrap.
 
-The second figure zooms in on the first orbit, where the variance appears smallest in the overview. Each panel uses the 75th percentile of its own first-orbit values to set the vertical scale. Gray triangles mark values above that cutoff. The full-scale figure shows their magnitudes. Variance includes both trajectory differences and sensor noise. Model fitting and validation use the original experiment splits.
+The variance detail covers the first orbit. Each panel scales to its first-orbit 75th percentile, with gray triangles marking higher values. The overview shows their full magnitudes. Variance reflects both trajectory differences and sensor noise.
 '''),
 ("code", OPTICAL_DATA.strip()+'\n\n'+r'''
 from halo_tracking.lso_course_plots import raw_angle_overview
@@ -89,6 +89,8 @@ angle_display = sk.make_experiment(orbit, count=len(optical['training'].seeds),
 raw_angle_overview(orbit, angle_display, OUT/'figures')
 '''.strip()),
 ("md", r'''
+**Answer.** Declination and visibility show recurring patterns near the same orbital phase. Right ascension can shift between orbits as the telescope’s inertial viewing geometry changes.
+
 ### Which measurements become forecast inputs?
 
 **Purpose.** Define what the model knows at each forecast date and what it predicts.
@@ -150,9 +152,9 @@ table(['Five-day ACF', 'Position uncertainty', 'Velocity uncertainty'],
 **Answer.** A single stationarity assumption is unsupported. Both uncertainty features flag changing variance in all five training rollouts. The phase terms cycle deterministically.
 '''),
 ("md", r'''
-### Which inputs explain the burn-cost signal?
+### Which features vary at the same frequencies as daily burn cost?
 
-**Purpose.** Identify frequencies where individual inputs track executed daily burn cost.
+**Purpose.** Check which features share the dominant cycle in daily commanded Δv.
 
 **Reason.** Welch PSD locates the cost peaks. Coherence measures linear association at those same frequencies. FRF gain and phase are displayed where coherence reaches 0.8, a descriptive cutoff.
 '''),
@@ -174,11 +176,11 @@ cr.spectral_screen(records['training'], OUT/'figures')
 ("md", r'''
 ## 3. Orders — does recent burn cost add useful information?
 
-**Purpose.** Decide which forecast inputs deserve a fitted coefficient.
+**Purpose.** Test whether recent burn history improves the forecast beyond current navigation and phase.
 
 **Reason.** Start with a constant budget and add the departure, phase, and uncertainty terms in stages. In this regression, order means how many terms are fitted. The two largest candidates use the same current inputs. The larger candidate adds one term for the total Δv commanded over the previous five days.
 
-**Answer.** Compare these two candidates on the same validation windows. Their difference measures the predictive value of that one history term. Step 4 makes the selection.
+The two models use the same validation windows. The next section reports how much adding history changes forecast error.
 '''),
 ("md", r'''
 ## 4. Estimate — which forecast horizon and feature set are supported?
@@ -202,13 +204,13 @@ chosen_now = next(q for q in at_selected_lag if q['name'] == 'Current inputs')
 chosen_history = next(q for q in at_selected_lag if q['name'] == 'Current + burn history')
 table(['Validation MAE change with burn history [m/s]'],
       [(f"{chosen_history['validation_mae']-chosen_now['validation_mae']:+.5f}",)])
+history_change = chosen_history['validation_mae'] - chosen_now['validation_mae']
 display(Markdown(
-    f"**Selected model.** {selected['name']} at a {selected['horizon']}-day horizon. "
-    f"Its validation MAE is {selected['relative_mae']:.1%} of the constant budget’s."
+    f"**Answer.** Validation selects **{selected['name']}** for a **{selected['horizon']}-day** budget. "
+    f"Its MAE is **{selected['relative_mae']:.1%}** of the constant budget’s MAE. "
+    f"At that horizon, adding burn history changes the MAE by **{history_change:+.5f} m/s** "
+    f"(a negative change favors adding history)."
 ))
-'''),
-("md", r'''
-**Answer.** The validation table shows how the selected model compares with the constant budget. The burn-history row gives the change in validation MAE from adding that one feature.
 ''')
 ]
 
@@ -228,7 +230,7 @@ selected, candidates = cf.compare_models(records)
 
 **Purpose.** Check whether the frozen forecast beats a constant budget on unseen trajectories.
 
-**Reason.** Compare mean absolute error (MAE) on common dates. The scatter plot uses those same dates. The burn total is the sum of commanded velocity-change magnitudes in the forecast window.
+**Reason.** Use common forecast dates so the models face the same burn windows. The diagonal marks perfect agreement in the scatter plot. MAE measures the typical absolute miss in m/s.
 '''),
 ("code", r'''
 test = cf.test_forecasts(selected, records['test'])
@@ -239,19 +241,20 @@ table(['Forecast horizon [days]', 'Frozen model', 'Test MAE [m/s]', 'Constant MA
        for h, name, mae, constant, coverage in horizon_scores])
 cr.forecast_validation(test, cf.last_common_origin(records['test']), horizon, OUT/'figures')
 _, _, mae, baseline_mae, _ = next(row for row in horizon_scores if row[0] == horizon)
+comparison = "lower than" if mae < baseline_mae else "higher than" if mae > baseline_mae else "equal to"
 display(Markdown(
-    f"**Answer.** At the {horizon}-day horizon, held-out MAE is **{mae:.3f} m/s** "
-    f"with the selected model and **{baseline_mae:.3f} m/s** with a constant budget."
+    f"**Answer.** At {horizon} days, the selected forecast’s held-out MAE is **{mae:.3f} m/s**, "
+    f"{comparison} the constant budget’s **{baseline_mae:.3f} m/s**."
 ))
 '''),
 ("md", r'''
-### Δv regression — do the inputs still track forecast errors?
+### Which features track burn totals and forecast errors?
 
-**Purpose.** See whether forecast errors still track the inputs. The model inputs include estimated position and velocity deviations from the planned orbit, uncertainty in those estimates, and orbital phase (where the spacecraft is around the orbit). Candidate-only features are labeled.
+**Purpose.** Compare how strongly navigation and orbital phase track the actual burn total and how strongly they track the remaining forecast error.
 
-**Reason.** Each stem is a cross-correlation (CCF) between a feature and the observed burn total or the forecast error on the same held-out windows. At one day of lead, the feature was measured one day before the forecast window began. The daily windows overlap, so the peaks are descriptive.
+**Reason.** The blue stems correlate each feature with actual burn totals. The red stems correlate the same feature with signed forecast errors. Lead is the number of days from feature measurement to the start of the burn window. The daily windows overlap, so these are descriptive pairwise associations.
 
-**Forecast error** is the actual burn total minus the forecast. A total of 0.08 m/s and a forecast of 0.05 m/s gives an error of +0.03 m/s. Positive errors mean the forecast was too low.
+**Forecast error** is actual Δv minus forecast Δv. Positive values mean the budget was too low. Negative values mean it was too high.
 '''),
 ("code", r'''
 ccf_rows = cr.budget_ccfs(test, selected, OUT/'figures')
@@ -261,11 +264,23 @@ table(['Feature', 'Peak cost lead [days]', 'Cost CCF', 'Peak error lead [days]',
 if ccf_rows:
     cost_peak = max(ccf_rows, key=lambda row: abs(row[2]))
     error_peak = max(ccf_rows, key=lambda row: abs(row[4]))
+    cost_feature = cost_peak[0].split(' [')[0]
+    error_feature = error_peak[0].split(' [')[0]
+    cost_lead = f"{cost_peak[1]} day" + ('s' if cost_peak[1] != 1 else '')
+    error_lead = f"{error_peak[3]} day" + ('s' if error_peak[3] != 1 else '')
+    cost_direction = 'smaller' if cost_peak[2] < 0 else 'larger'
+    error_strength = 'weaker ' if abs(error_peak[4]) < abs(cost_peak[2]) else 'at least as strong '
+    error_direction = 'lower' if error_peak[4] < 0 else 'higher'
+    error_tendency = 'overprediction' if error_peak[4] < 0 else 'underprediction'
     display(Markdown(
-        f"**Answer.** The strongest observed cost correlation is **{cost_peak[2]:+.2f}** "
-        f"for {cost_peak[0]} at {cost_peak[1]} days of lead. "
-        f"The strongest forecast error correlation is **{error_peak[4]:+.2f}** "
-        f"for {error_peak[0]} at {error_peak[3]} days of lead."
+        f"**Answer.** {cost_feature} had the strongest association with actual burn totals. "
+        f"Higher feature values measured {cost_lead} before the window tended to precede "
+        f"{cost_direction} totals ($r={cost_peak[2]:.2f}$). "
+        f"The largest error association was {error_strength}and involved {error_feature.lower()} "
+        f"measured {error_lead} before the window ($r={error_peak[4]:.2f}$). "
+        f"Higher feature values went with {error_direction} signed errors, a shift toward {error_tendency}. "
+        "These are individual associations under the tested guidance policy. "
+        "Forecast skill is measured by the held-out MAE comparison above."
     ))
 '''),
 ("md", r'''
@@ -285,6 +300,8 @@ display(Markdown(
 ("md", r'''
 ### Telescope angle predictor — do the G and H checks pass?
 
+**Purpose.** Check whether the one-step angle predictor leaves repeatable patterns in its held-out errors.
+
 | Quantity | One-step telescope-angle predictor | Five-day burn-budget forecast |
 | --- | --- | --- |
 | Known information | Previous position and velocity estimate, known burn command, and the orbit phase and telescope geometry at the measurement time | Current estimated position and velocity deviations from the planned orbit, their uncertainty, and orbital phase |
@@ -294,7 +311,7 @@ display(Markdown(
 
 **How the two models connect.** The navigation filter uses telescope measurements to update the spacecraft’s estimated position, velocity, and uncertainty. The budget regression uses these quantities from navigation. The optical validation below uses separate test trajectories with randomized burn commands. It checks the one-step angle predictor used to calibrate the actuator gains.
 
-**How to read the plots.** Each telescope has two measured angles, one per row. On the right, the $G$ check looks for angle errors that still track earlier burn commands after accounting for the estimated state. It screens all burn axes, angles, and delays together. On the left, the $H$ check looks for angle errors that track their own past. Rings mark individual band crossings. The adjusted Ljung–Box test evaluates serial dependence across lags and adjusts across eligible records for all telescopes. One sample is the time between adjacent prediction epochs.
+**Reason.** Each telescope has two measured angles, one per row. On the right, the $G$ check looks for angle errors that still track earlier burn commands after accounting for the estimated state. It screens all burn axes, angles, and delays together. On the left, the $H$ check looks for angle errors that track their own past. Rings mark individual band crossings. The adjusted Ljung–Box test evaluates serial dependence across lags and adjusts across eligible records for all telescopes. One sample is the time between adjacent prediction epochs.
 '''),
 ("code", r'''
 from halo_tracking import lso_diagnostics as ld
@@ -312,17 +329,26 @@ p_value = report['ccf_global_p']
 g_text = f'{p_value:.3g}' if p_value is not None else 'unavailable'
 rejected = sum(row[3] for row in rows)
 eligible = sum(row[4] for row in rows)
+if p_value is None:
+    g_result = 'The burn–error test was unavailable.'
+elif p_value < alpha:
+    g_result = f'Earlier burns still track angle errors ($p={g_text}$).'
+else:
+    g_result = f'The test found no detectable association between earlier burns and angle errors ($p={g_text}$).'
+h_result = (
+    'The adjusted tests found no detectable serial dependence'
+    if rejected == 0 else 'The adjusted tests detected serial dependence'
+)
 display(Markdown(
-    f"**Answer.** Across all telescopes, the burn–angle error test gives **p = {g_text}**. "
-    f"The adjusted angle error autocorrelation tests reject **{rejected} of {eligible}** "
-    f"eligible records at the {alpha:.0%} level. "
-    f"One prediction sample is **{orbit.dt_s / 3600:.2f} hours**."
+    f"**Answer.** {g_result} {h_result} "
+    f"(**{rejected} of {eligible}** eligible records rejected at the {alpha:.0%} level). "
+    f"One lag step is **{orbit.dt_s / 3600:.2f} hours**."
 ))
 '''),
 ("md", r'''
-## 6. Use the model — does station-keeping hold the corridor, and what is the annual cost?
+## 6. Annual backtest — does guidance hold the corridor, and how close is the Δv budget?
 
-**Purpose.** Verify the sampled corridor and compare annual realized and forecast $\Delta v$.
+**Purpose.** Check whether the guidance policy stays within the sampled corridor and how closely the budget tracks annual burn cost.
 
 **Reason.** Compare each day’s peak departures with the 10 km and 0.1 m/s limits. Sum costs over disjoint windows so each burn contributes once.
 '''),
@@ -355,11 +381,7 @@ display(Markdown(
 ("md", r'''
 ## What can we conclude about the system?
 
-**Purpose.** Bring together the findings that determine how the forecast can be used.
-
-**Reason.** Orbit dynamics, measurement noise, and forecast errors describe different parts of the system.
-
-**Answer.** The current-input model supports five-day cost forecasting under the tested policy. The evidence and limits are summarized below.
+**Answer.** The current-input model improves the five-day burn budget under the tested guidance policy. Remaining serial dependence shows that errors still carry information across windows.
 
 | Question | Conclusion and evidence |
 | --- | --- |
@@ -371,7 +393,7 @@ display(Markdown(
 | Forecast horizon and features | Validation selects the horizon and features. Forecasts update daily under the tested guidance policy. |
 | Sensor noise | White LSO sensor noise is the only injected random disturbance during the station-keeping run. Its temporal whiteness check passes. |
 | Optical predictor G and H | No detectable burn–innovation association or serial correlation in standardized innovations at the tested lags. |
-| Δv regression errors | The held-out cross-correlations screen for patterns involving individual features. The nonoverlapping-window tests check whether errors persist over time. |
+| Δv regression errors | Velocity uncertainty shows the largest remaining feature–error association. Tests on nonoverlapping windows detect serial dependence. |
 ''')
 ]
 

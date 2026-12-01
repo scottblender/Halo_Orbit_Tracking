@@ -203,7 +203,7 @@ def geometry_growth(orbit,day,y,summary,out, *, show_caption=True):
     handles.extend(Line2D([0],[0],marker='o',linestyle='None',color='none',
                           markerfacecolor=site_colors[j%len(site_colors)],markersize=7,
                           label=f'LSO {j+1}') for j in range(len(orbit.sites)))
-    geometry.suptitle('Nominal NRHO and LSO locations', fontsize=18, y=.96)
+    geometry.suptitle('Nominal halo orbit and lunar telescope locations', fontsize=18, y=.96)
     geometry.text(.5, .908, r'Moon-centred rotating frame [$10^3$ km]',
                   ha='center', fontsize=12)
     ax3d.set_xlabel('x', labelpad=12, fontsize=13)
@@ -237,6 +237,7 @@ def geometry_growth(orbit,day,y,summary,out, *, show_caption=True):
         ax.legend(fontsize=10,loc='upper left')
     peakp=np.linalg.norm(y[:,:3],axis=1).max()
     peakv=np.linalg.norm(y[:,3:],axis=1).max()
+    fig.suptitle('Position and velocity departures without station-keeping')
     finish(fig,out,'07_uncontrolled_departure',
            'The two panels compare uncontrolled position and velocity departures with the specified limits.',
            f'By day {day[-1]:.1f}, peak departures reach {peakp:.3g} km and {peakv:.3g} m/s, with the declared stop condition recorded as “{summary["stop_reason"]}”.',
