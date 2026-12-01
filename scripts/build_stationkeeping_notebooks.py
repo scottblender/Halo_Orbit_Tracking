@@ -75,7 +75,7 @@ table(['Largest one-orbit multiplier'], [(f'{radius:.2f}',)])
 
 ## 1. Experiment — what do the telescopes observe?
 
-Each simulated lunar telescope records **right ascension** and **declination**, two angles that locate the spacecraft on its sky. The first figure shows raw measurements over three nominal orbital periods from a simulation run for visualization. Each dot is one recorded angle. Gaps mark times when the telescope had no usable view. Dashed lines mark the nominal orbit boundaries, so you can compare the angle patterns and visibility gaps across cycles.
+Each simulated lunar telescope records **right ascension** and **declination**, two angles that locate the spacecraft on its sky. The first figure shows raw measurements over three nominal orbital periods from a simulation run for visualization. Each dot is one recorded angle. The visibility gate beneath the angles shows whether the spacecraft met that telescope's viewing criteria at each sample. When the gate is blocked, the angle plots have a gap. Dashed lines mark the nominal orbit boundaries, so you can compare the angle patterns and visibility gaps across cycles.
 
 Declination and visibility patterns recur near the same orbital phase. Right ascension is measured in inertial coordinates and can shift from one orbit to the next as the viewing geometry rotates.
 

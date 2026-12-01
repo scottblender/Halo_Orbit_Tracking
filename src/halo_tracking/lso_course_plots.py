@@ -50,16 +50,24 @@ def raw_angle_overview(orbit, experiment, out):
               f'Angle mean and variance across {len(angles)} simulations')
     for group, title, file in ((series[:1], titles[0], 'raw_telescope_angles'),
                                (series[1:], titles[1], 'raw_telescope_angle_moments')):
-        labels = ('Angle [deg]',) if len(group) == 1 else ('Mean [deg]', 'Variance [arcsec²]')
-        fig, axes = plt.subplots(2*len(group), angles.shape[2],
-                                figsize=(10.5, 2.1*len(group)*2), sharex=True, squeeze=False)
+        raw = len(group) == 1
+        labels = ('Angle [deg]',) if raw else ('Mean [deg]', 'Variance [arcsec²]')
+        rows = 3 if raw else 4
+        fig, axes = plt.subplots(rows, angles.shape[2], figsize=(10.5, 2.1*rows),
+                                sharex=True, squeeze=False)
         for row, (values, label) in enumerate(zip(group, labels)):
             for angle, name in enumerate(ANGLE_NAMES):
                 for site, ax in enumerate(axes[2*row + angle]):
                     ax.plot(day, values[:, site, angle], '.', color=COLORS[angle], ms=3)
-                    for boundary in boundaries:
-                        ax.axvline(boundary, color='.68', ls='--', lw=.8, zorder=0)
                 axes[2*row + angle, 0].set_ylabel(f'{name}\n{label}')
+        if raw:
+            for site, ax in enumerate(axes[-1]):
+                ax.step(day, experiment.visible[0, :, site], where='mid', color='.25')
+                ax.set(ylim=(-.15, 1.15), yticks=[0, 1], yticklabels=['Blocked', 'Visible'])
+            axes[-1, 0].set_ylabel('NRHO visibility gate')
+        for ax in axes.flat:
+            for boundary in boundaries:
+                ax.axvline(boundary, color='.68', ls='--', lw=.8, zorder=0)
         for site, ax in enumerate(axes[0], start=1):
             ax.set_title(f'Lunar telescope {site}')
         for ax in axes[-1]:
