@@ -154,41 +154,48 @@ def spectral_screen(records, out):
 
 
 @plt.rc_context(FIGURE_STYLE)
-def causal_ccfs(training, test, horizon, out):
-    observed = [(x, y) for _, x, y, _ in (cf.window_data(z, horizon) for z in training)]
-    errors = [(r['x'], r['actual']-r['predicted']) for r in test]
-    raw, residual = (cf.correlations(group) for group in (observed, errors))
+def budget_ccfs(test, model, out):
+    """Compare observed cost and signed forecast error on the same held-out windows."""
+    observed = [(r['x'], r['actual']) for r in test]
+    errors = [(r['x'], r['actual'] - r['predicted']) for r in test]
+    cost, error = (cf.correlations(group) for group in (observed, errors))
+    included = set(model['columns'])
+    names = [name if j in included else f'{name} (candidate only)'
+             for j, name in enumerate(cf.FEATURES)]
     fig, axes = plt.subplots(4, 3, figsize=(11, 8.3), sharex=True, sharey=True)
-    lags = np.arange(raw.shape[1])
-    for ax, name, y, e in zip(axes.flat, cf.FEATURES, raw, residual):
+    lags = np.arange(cost.shape[1])
+    rows = []
+    for ax, name, c, e in zip(axes.flat, names, cost, error):
         ax.axhline(0, color='.62', lw=.7)
-        for offset, values, color, label in (
-            (-.15, y, BLUE, 'Training · realized cost'), (.15, e, RED, 'Test · forecast error'),
+        for offset, values, color, marker, label in (
+            (-.15, c, BLUE, 'o', 'Observed burn total'),
+            (.15, e, RED, 's', 'Forecast error (actual − predicted)'),
         ):
             ax.vlines(lags+offset, 0, values, color=color, lw=.8)
-            ax.plot(lags+offset, values, '.', ms=3, color=color, label=label)
+            ax.plot(lags+offset, values, marker, ms=3, color=color, label=label)
         ax.set(title=name, xticks=[0, 5, 10, 15], ylim=(-1, 1))
+        if np.isfinite(c).any() and np.isfinite(e).any():
+            cost_lead = int(np.nanargmax(abs(c)))
+            error_lead = int(np.nanargmax(abs(e)))
+            rows.append((name, cost_lead, c[cost_lead], error_lead, e[error_lead]))
     axes.flat[-1].axis('off')
     handles, labels = axes.flat[0].get_legend_handles_labels()
-    axes.flat[-1].legend(handles, labels, frameon=False, loc='center left', fontsize=9)
+    fig.legend(handles, labels, frameon=False, loc='upper center', ncol=2)
     for ax in axes[:, 0]:
         ax.set_ylabel('Correlation')
-    for ax in axes[-1, :2]:
-        ax.set_xlabel('Feature lead [days]')
     axes[2, 2].tick_params(labelbottom=True)
-    axes[2, 2].set_xlabel('Feature lead [days]')
-    finish(fig, out, 'cost_input_residual_ccf')
-    return [(name, int(np.nanargmax(abs(r))), f'{r[np.nanargmax(abs(r))]:.2f}',
-             int(np.nanargmax(abs(e))), f'{e[np.nanargmax(abs(e))]:.2f}')
-            for name, r, e in zip(cf.FEATURES, raw, residual)
-            if np.isfinite(r).any() and np.isfinite(e).any()]
+    fig.supxlabel('Days from feature measurement to forecast start', fontsize=10)
+    fig.tight_layout(rect=(0, 0, 1, .95), pad=1.4)
+    finish(fig, out, 'cost_input_residual_ccf', apply_layout=False)
+    return rows
 
 
 @plt.rc_context(FIGURE_STYLE)
-def forecast_validation(test, out):
-    actual = np.concatenate([r['actual'] for r in test])
-    prediction = np.concatenate([r['predicted'] for r in test])
-    outside = np.concatenate([r['outside'] for r in test])
+def forecast_validation(test, last_origin, horizon, out):
+    actual, prediction, outside = (
+        np.concatenate([r[key][r['start'] <= last_origin] for r in test])
+        for key in ('actual', 'predicted', 'outside')
+    )
     fig, ax = plt.subplots(figsize=(6.5, 4.3))
     lim = 1.03*max(actual.max(), prediction.max())
     ax.plot([0,lim], [0,lim], color='.55', lw=.9, label='Equal cost')
@@ -196,7 +203,8 @@ def forecast_validation(test, out):
         use = outside == bad
         if use.any():
             ax.scatter(actual[use], prediction[use], s=12, alpha=.52, color=color, label=label)
-    ax.set(xlabel='Realized window Δv [m/s]', ylabel='Predicted window Δv [m/s]',
+    ax.set(xlabel=f'Actual {horizon}-day burn total [m/s]',
+           ylabel=f'Predicted {horizon}-day burn total [m/s]',
            xlim=(0,lim), ylim=(0,lim), aspect='equal')
     ax.legend(frameon=False, fontsize=8)
     finish(fig, out, 'heldout_window_cost')
@@ -220,17 +228,17 @@ def annual_cost(years, test, limits, out):
         cost.plot(day, year['actual'], color=color)
         cost.plot(day, year['predicted'], color=color, ls='--')
     for ax, limit, label, unit in zip((position, velocity), limits,
-                                    ('Position departure', 'Velocity departure'), ('km', 'm/s')):
+                                    ('Peak position deviation', 'Peak velocity deviation'), ('km', 'm/s')):
         ax.axhline(limit, color=RED, lw=1., ls='--')
         ax.set(ylabel=f'{label} [{unit}]', ylim=(0, max(1.12*limit, ax.get_ylim()[1])))
         ax.annotate(f'{limit:g} {unit} limit', (1, limit), xycoords=('axes fraction', 'data'),
                     xytext=(-4, 4), textcoords='offset points', ha='right', color=RED, fontsize=8)
     position.legend(frameon=False, fontsize=8, ncol=len(years), loc='lower left',
                     bbox_to_anchor=(0, 1.01))
-    position.set_title('Controlled NRHO departure · daily peaks over the full year', pad=25)
-    cost.set(xlabel='Elapsed time [day]', ylabel='Cumulative Δv [m/s]',
+    position.set_title('Daily peak deviations from the planned orbit', pad=25)
+    cost.set(xlabel='Elapsed time [day]', ylabel='Cumulative burn total [m/s]',
              xlim=(0, years[0]['days'][-1]))
-    cost.plot([], [], color='.3', label='Realized Δv')
+    cost.plot([], [], color='.3', label='Actual commands')
     cost.plot([], [], color='.3', ls='--', label='Rolling forecast')
     cost.legend(frameon=False, fontsize=8, loc='upper left')
     finish(fig, out, 'annual_rolling_cost')

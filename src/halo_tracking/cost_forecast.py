@@ -12,8 +12,8 @@ from . import lso_stationkeeping as sk
 HORIZONS = (5, 10, 15)
 MAE_TOLERANCE = .01  # One percentage point of constant-budget validation MAE.
 FEATURES = (
-    'x departure [km]', 'y departure [km]', 'z departure [km]',
-    'x velocity [m/s]', 'y velocity [m/s]', 'z velocity [m/s]',
+    'x position deviation [km]', 'y position deviation [km]', 'z position deviation [km]',
+    'x velocity deviation [m/s]', 'y velocity deviation [m/s]', 'z velocity deviation [m/s]',
     'Position uncertainty [km]', 'Velocity uncertainty [m/s]',
     'sin(phase)', 'cos(phase)', 'Past 5-day Δv [m/s]',
 )
@@ -148,9 +148,14 @@ def predict_cost(model, x):
     return np.maximum(model['beta'][0]+design@model['beta'][1:], 0.)
 
 
+def last_common_origin(records):
+    """Return the last daily forecast origin shared by all candidate horizons."""
+    return min(float(r['duration']) for r in records) - max(HORIZONS)
+
+
 def compare_models(records):
     """Compare all horizons on common validation origins, keeping test data untouched."""
-    stop_origin = min(float(z['duration']) for z in records['validation'])-max(HORIZONS)
+    stop_origin = last_common_origin(records['validation'])
     entries = []
     for horizon in HORIZONS:
         fits = [fit_cost(records['training'], horizon, name) for name in MODELS]
@@ -193,13 +198,13 @@ def preferred_order(models):
     return min(comparable, key=lambda m: m['delta_bic'])
 
 
-def compare_test_horizons(candidates, records):
+def compare_test_horizons(selected, candidates, records):
     """Evaluate the frozen per-horizon selections at common test origins."""
-    last = min(float(r['duration']) for r in records)-max(HORIZONS)
+    last = last_common_origin(records)
     results = []
     for horizon in HORIZONS:
         models = [m for m in candidates if m['horizon'] == horizon]
-        choice = preferred_order(models)
+        choice = selected if horizon == selected['horizon'] else preferred_order(models)
         by_model = []
         for model in (choice, models[0]):
             windows = test_forecasts(model, records)

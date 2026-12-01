@@ -298,12 +298,12 @@ def residual_example(report, alpha, out, *, show_caption=True):
         ax.axhline(0, color='.6', lw=.8)
     acf_count = np.count_nonzero(outside)
     ccf_count = np.count_nonzero(abs(report['ccf'][:, c, :]) > ccf_bounds[:, c, :])
-    a.set(title=f'H · Innovation ACF\nOutside pointwise band: {acf_count}',
-          xlabel='Innovation lag [samples]', ylabel='Correlation')
-    b.set(title=f'G · Past burn–innovation CCF\nOutside simultaneous limit: {ccf_count}',
-          xlabel='Command-to-innovation delay [samples]')
+    a.set(title=f'H · Angle error vs. earlier angle error\nOutside pointwise band: {acf_count}',
+          xlabel='Time between angle errors [samples]', ylabel='Correlation')
+    b.set(title=f'G · Angle error vs. earlier burn command\nOutside simultaneous limit: {ccf_count}',
+          xlabel='Time from burn command to angle error [samples]')
     b.legend(frameon=False, ncol=2, fontsize=8, loc='lower left')
-    fig.suptitle('Global gains · held-out predictor coordinate 2')
+    fig.suptitle('One-step angle prediction errors at lunar telescope 1')
     finish(fig, out, 'heldout_residual_example',
            'Read the noise-path and burn-path residual checks on the same correlation scale.',
            'Rings mark crossings in the worked coordinate. The table applies the model-wide '
