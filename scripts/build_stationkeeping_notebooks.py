@@ -75,14 +75,18 @@ table(['Largest one-orbit multiplier'], [(f'{radius:.2f}',)])
 
 ## 1. Experiment — what do the telescopes observe?
 
-Each simulated lunar telescope records **right ascension** and **declination**, two angles that locate the spacecraft on its sky. The first figure shows the raw measurements from the first training run. Each dot is one recorded angle. Gaps mark times when the spacecraft was outside the telescope's usable view.
+Each simulated lunar telescope records **right ascension** and **declination**, two angles that locate the spacecraft on its sky. The first figure shows raw measurements over three nominal orbital periods from a simulation run for visualization. Each dot is one recorded angle. Gaps mark times when the telescope had no usable view. Dashed lines mark the nominal orbit boundaries, so you can compare the angle patterns and visibility gaps across cycles.
 
-The second figure shows the mean and sample variance of the measured angles across the training runs at each observation time. The mean traces the changing viewing geometry. The variance shows how much the measured angles differ across runs, including both trajectory differences and sensor noise. Each variance point requires at least two visible runs. Right ascension wraps at the angle boundary, so its mean and deviations account for that wrap.
+Declination and visibility patterns recur near the same orbital phase. Right ascension is measured in inertial coordinates and can shift from one orbit to the next as the viewing geometry rotates.
+
+The second figure shows the mean and sample variance at each observation time across the three-orbit visualization runs. The variance shows how much the measured angles differ across runs, including both trajectory differences and sensor noise, so its pattern can change across cycles. Each variance point requires at least two visible runs. The right-ascension statistics account for angle wrap. Model fitting and validation use the original experiment splits.
 '''),
 ("code", OPTICAL_DATA.strip()+'\n\n'+r'''
 from halo_tracking.lso_course_plots import raw_angle_overview
 
-raw_angle_overview(orbit, optical['training'], OUT/'figures')
+angle_display = sk.make_experiment(orbit, count=len(optical['training'].seeds),
+                                   first_seed=36000, periods=3)
+raw_angle_overview(orbit, angle_display, OUT/'figures')
 '''.strip()),
 ("md", r'''
 ### Which measurements become forecast inputs?

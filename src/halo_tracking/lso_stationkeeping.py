@@ -148,14 +148,15 @@ def predict(orbit, rec, gains, free_run=False, schedules=None):
                 covariance=np.asarray(covariances), angle_predictions=np.asarray(angle_predictions))
 
 
-def make_experiment(orbit, count, first_seed):
+def make_experiment(orbit, count, first_seed, *, periods=1):
     U, truth, raw, masks, seeds = [], [], [], [], []
     s = orbit.settings
     sigma0 = np.repeat([s['initial_position_sigma_km'], s['initial_velocity_sigma_m_s']], 3)
-    times = np.arange(orbit.n+1)*orbit.dt
+    steps = periods*orbit.n
+    times = np.arange(steps+1)*orbit.dt
     for seed in range(first_seed, first_seed+count):
         rng = np.random.default_rng(seed)
-        u = rng.normal(0, s['excitation_sigma_m_s'], (orbit.n, 3))
+        u = rng.normal(0, s['excitation_sigma_m_s'], (steps, 3))
         state = orbit.state(rng.normal(size=6)*sigma0, 0.)
         states = [state]
         for k, command in enumerate(u):

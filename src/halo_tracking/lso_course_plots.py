@@ -27,10 +27,11 @@ def longest_bounds(angles):
 
 
 @plt.rc_context(FIGURE_STYLE)
-def raw_angle_overview(orbit, training, out):
+def raw_angle_overview(orbit, experiment, out):
     """Show measured angles and across-run moments at matched observation times."""
-    angles = training.angles
+    angles = experiment.angles
     day = np.arange(angles.shape[1])*orbit.dt_s/86400
+    boundaries = day[orbit.n:-1:orbit.n]
     count = np.isfinite(angles).sum(axis=0)
     means = np.full(count.shape, np.nan)
     ra = angles[..., 0]
@@ -45,8 +46,8 @@ def raw_angle_overview(orbit, training, out):
                          count-1, out=np.full(means.shape, np.nan), where=count > 1)
 
     series = (np.rad2deg(angles[0]), np.rad2deg(means), variance)
-    titles = (f'Measured angles · training run {training.seeds[0]}',
-              f'Angle mean and variance across {len(angles)} training runs')
+    titles = (f'Measured angles · simulation {experiment.seeds[0]}',
+              f'Angle mean and variance across {len(angles)} simulations')
     for group, title, file in ((series[:1], titles[0], 'raw_telescope_angles'),
                                (series[1:], titles[1], 'raw_telescope_angle_moments')):
         labels = ('Angle [deg]',) if len(group) == 1 else ('Mean [deg]', 'Variance [arcsec²]')
@@ -56,11 +57,14 @@ def raw_angle_overview(orbit, training, out):
             for angle, name in enumerate(ANGLE_NAMES):
                 for site, ax in enumerate(axes[2*row + angle]):
                     ax.plot(day, values[:, site, angle], '.', color=COLORS[angle], ms=3)
+                    for boundary in boundaries:
+                        ax.axvline(boundary, color='.68', ls='--', lw=.8, zorder=0)
                 axes[2*row + angle, 0].set_ylabel(f'{name}\n{label}')
         for site, ax in enumerate(axes[0], start=1):
             ax.set_title(f'Lunar telescope {site}')
         for ax in axes[-1]:
             ax.set_xlabel('Elapsed time [days]')
+        axes[0, 0].set_xlim(0, day[-1])
         fig.suptitle(title)
         finish(fig, out, file)
 
