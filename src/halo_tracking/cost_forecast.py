@@ -186,15 +186,20 @@ def test_forecasts(model, records):
     return rows
 
 
+def preferred_order(models):
+    """Choose a feature set within one lag from validation error and BIC."""
+    best = min(m['relative_mae'] for m in models)
+    comparable = [m for m in models if m['relative_mae'] <= best+MAE_TOLERANCE]
+    return min(comparable, key=lambda m: m['delta_bic'])
+
+
 def compare_test_horizons(candidates, records):
     """Evaluate the frozen per-horizon selections at common test origins."""
     last = min(float(r['duration']) for r in records)-max(HORIZONS)
     results = []
     for horizon in HORIZONS:
         models = [m for m in candidates if m['horizon'] == horizon]
-        best = min(m['relative_mae'] for m in models)
-        choice = min((m for m in models if m['relative_mae'] <= best+MAE_TOLERANCE),
-                     key=lambda m: m['delta_bic'])
+        choice = preferred_order(models)
         by_model = []
         for model in (choice, models[0]):
             windows = test_forecasts(model, records)

@@ -1,11 +1,14 @@
 """Compact course-style figures and decisions for rolling cost forecasts."""
 import matplotlib.pyplot as plt
+from matplotlib.patches import FancyBboxPatch
 import numpy as np
+from statsmodels.stats.diagnostic import acorr_ljungbox
 
 from . import cost_forecast as cf
 from .lso_course_plots import FIGURE_STYLE
+from .lso_diagnostics import pooled_acf
 from .lso_report_plots import BLUE, GREEN, RED, finish
-from .stationkeeping_diagnostics import stationarity, welch_bundle
+from .stationkeeping_diagnostics import acov, holm, stationarity, welch_bundle
 
 
 @plt.rc_context(FIGURE_STYLE)
@@ -24,7 +27,7 @@ def feature_moments(records, out):
                         color=BLUE, alpha=.16, label='Mean ± 1 SD')
         ax.set_title(name)
         if j in (8, 9):
-            rows.append((name, 'Deterministic phase cycle', 'Deterministic phase cycle', '—'))
+            rows.append((name, 'Deterministic phase cycle', 'Deterministic phase cycle', '—', '—', '—'))
         else:
             scores = [stationarity(row[:, j], name) for row in x
                       if np.ptp(row[:, j]) > 1e-12]
@@ -32,12 +35,14 @@ def feature_moments(records, out):
             a = sum(r['adf_p'] < .05 for r in scores)
             n = len(scores)
             if not n:
-                rows.append((name, 'No nonconstant records', 'No nonconstant records', '—'))
+                rows.append((name, 'No nonconstant records', 'No nonconstant records', '—', '—', '—'))
                 continue
             both = sum(r['adf_p'] < .05 and r['kpss_p'] >= .05 for r in scores)
             rows.append((name, f'{a}/{n} reject a unit root',
                          f'{k}/{n} reject level stationarity',
-                         f'{both}/{n} support level stationarity'))
+                         f'{both}/{n} support level stationarity',
+                         f'{sum(r["mean_flags"] > 0 for r in scores)}/{n}',
+                         f'{sum(r["variance_flags"] > 0 for r in scores)}/{n}'))
             if a == n:
                 adf_all.append(name)
             if k:
@@ -58,8 +63,32 @@ def feature_moments(records, out):
 
 
 @plt.rc_context(FIGURE_STYLE)
+def feature_acfs(records, out):
+    x = np.stack([r['x'] for r in records])
+    lags = np.arange(1, 16)
+    rho, _ = pooled_acf(x, len(lags))
+    fig, axes = plt.subplots(4, 3, figsize=(10, 7), sharex=True, sharey=True)
+    for j, ax in enumerate(axes.flat[:-1]):
+        ax.axhline(0, color='.55', lw=.7)
+        ax.vlines(lags, 0, rho[:, j], color=BLUE, lw=.9)
+        ax.plot(lags, rho[:, j], '.', color=BLUE, ms=3)
+        ax.set(title=cf.FEATURES[j], ylim=(-1, 1), xticks=[1, 5, 10, 15])
+    axes.flat[-1].axis('off')
+    for ax in axes[:, 0]:
+        ax.set_ylabel('ACF')
+    for ax in (axes[3, 0], axes[3, 1], axes[2, 2]):
+        ax.tick_params(labelbottom=True)
+        ax.set_xlabel('Lag [days]')
+    finish(fig, out, 'cost_feature_acfs',
+           'Compare persistence at the same candidate lags used for the budget windows.',
+           f'At a five-day lag, position-uncertainty ACF is {rho[4, 6]:.2f} and '
+           f'velocity-uncertainty ACF is {rho[4, 7]:.2f}. Phase cycles by construction. '
+           'The curves summarize within-rollout pairs. The next step selects lag using forecast error.')
+
+
+@plt.rc_context(FIGURE_STYLE)
 def spectral_screen(records, out):
-    """Daily paired PSD and coherence for each candidate feature."""
+    """Daily Welch spectra and pairwise frequency-response estimates."""
     daily = [cf.window_data(z, 1) for z in records]
     x = np.stack([z[1] for z in daily])
     y = np.stack([z[2] for z in daily])[..., None]
@@ -69,12 +98,21 @@ def spectral_screen(records, out):
     for values in [specs[0]['syy'][1:, 0], *[q['suu'][1:, 0] for q in specs]]:
         normalized.append(values/max(values.max(), np.finfo(float).tiny))
     coherence = np.stack([q['coherence'][1:, 0, 0] for q in specs])
-    fig, axes = plt.subplots(1, 2, figsize=(10.4, 5))
-    for ax, values, names, label in (
-        (axes[0], normalized, ('Executed daily Δv', *cf.FEATURES), 'PSD / row peak'),
-        (axes[1], coherence, cf.FEATURES, 'Magnitude-squared coherence'),
+    scales = x.std(axis=(0, 1))/max(float(y.std()), np.finfo(float).tiny)
+    response = np.stack([q['H'][1:, 0, 0] for q in specs])*scales[:, None]
+    # Estimate gain in standardized units so rows with different physical units can be compared.
+    gain = 20*np.log10(np.maximum(abs(response), 1e-12))
+    gain[coherence < .8] = np.nan
+    phase = np.where(coherence >= .8, np.angle(response, deg=True), np.nan)
+    fig, axes = plt.subplots(2, 2, figsize=(11.3, 8.4))
+    for ax, values, names, label, low, high, cmap in (
+        (axes[0, 0], normalized, ('Executed daily Δv', *cf.FEATURES), 'Welch PSD / row peak', 0, 1, 'Blues'),
+        (axes[0, 1], coherence, cf.FEATURES, 'Magnitude-squared coherence', 0, 1, 'Blues'),
+        (axes[1, 0], gain, cf.FEATURES, 'Standardized FRF gain [dB]', -30, 20, 'viridis'),
+        (axes[1, 1], phase, cf.FEATURES, 'FRF phase [degrees]', -180, 180, 'twilight'),
     ):
-        im = ax.imshow(values, aspect='auto', vmin=0, vmax=1, cmap='Blues')
+        ax.set_facecolor('#eaeaea')
+        im = ax.imshow(values, aspect='auto', vmin=low, vmax=high, cmap=cmap)
         ax.set(yticks=range(len(names)), yticklabels=names, title=label,
                xticks=[0, 3, 7, 11, 15], xticklabels=[f'{f[i]:.2f}' for i in [0,3,7,11,15]],
                xlabel='Frequency [cycles/day]')
@@ -84,7 +122,9 @@ def spectral_screen(records, out):
     finish(fig, out, 'cost_welch_screen',
            'Compare each feature with executed daily burn cost, including days with zero cost.',
            (f'Bins reaching the 0.8 screen: {hits}.' if hits else 'No feature reaches the 0.8 screen.') +
-           ' The estimates pool orbital phases and describe association with daily cost.')
+           ' Gray FRF bins fall below the screen. Phase and uncertainty share power with burn cost near '
+           f'{f[np.argmax(normalized[0])]:.3f} cycles/day. Burn history shares the cadence of the same '
+           'command sequence, and its forecast value is tested separately in the order comparison.')
 
 
 @plt.rc_context(FIGURE_STYLE)
@@ -197,24 +237,88 @@ def annual_cost(years, test, limits, out):
 
 
 @plt.rc_context(FIGURE_STYLE)
+def residual_acfs(sensor_noise, sensor_report, forecast, horizon, dt_hours, out):
+    """Keep sensor whiteness and budget forecast dependence on their own time scales."""
+    fig, (a, b) = plt.subplots(2, 1, figsize=(9, 5.1))
+    values, pairs = pooled_acf(sensor_noise, 12)
+    dlags = np.arange(1, len(values)+1)
+    bounds = np.divide(1.96, np.sqrt(pairs), out=np.full(pairs.shape, np.nan), where=pairs>0)
+    max_band = np.max(bounds, axis=1)
+    a.fill_between(dlags, -max_band, max_band, color='.9')
+    colors = plt.cm.viridis(np.linspace(.12, .86, values.shape[1]))
+    for j, (curve, color) in enumerate(zip(values.T, colors)):
+        a.plot(dlags, curve, '.-', color=color, ms=3, label=f'LSO {j//2+1} '+('α','δ')[j%2])
+    a.set(title='Recovered LSO sensor noise', ylabel='ACF',
+          xlabel=f'Lag [samples of {dt_hours:.2f} h]', xticks=dlags)
+    a.legend(frameon=False, fontsize=7, ncol=3, loc='upper right')
+    p = []
+    for record, q in enumerate(forecast, 1):
+        color = plt.cm.viridis(.15 + .6*(record-1)/max(1, len(forecast)-1))
+        disjoint = q['actual'][::horizon]-q['predicted'][::horizon]
+        count = len(disjoint)
+        lags = min(6, count//5)
+        if lags and np.ptp(disjoint) > 0:
+            cov = acov(disjoint, lags)
+            rho = cov[1:]/cov[0]
+            days = np.arange(1, lags+1)*horizon
+            b.plot(days, rho, '.-', color=color, label=f'Record {record}')
+            p.append(float(acorr_ljungbox(disjoint, lags=[lags], return_df=True)['lb_pvalue'].iloc[0]))
+    if p:
+        b.legend(frameon=False, fontsize=8)
+    b.set(title=f'Budget residuals · disjoint {horizon}-day windows',
+          ylabel='ACF', xlabel='Lag [days]')
+    for ax in (a, b):
+        ax.axhline(0, color='.55', lw=.7)
+    alpha = .05
+    sensor_reject = np.count_nonzero(sensor_report['ljung_box_holm_p'] < alpha)
+    cost_reject = np.count_nonzero(holm(p) < alpha) if p else 0
+    sensor_reading = ('The sensor runs show detectable serial dependence.' if sensor_reject else
+                      'The sensor runs show no detectable serial dependence at the tested lags.')
+    cost_reading = ('The forecast leaves serial dependence on the flagged held-out rollouts.'
+                    if cost_reject else 'The forecast errors show no detectable serial dependence at the tested lags.')
+    finish(fig, out, 'sensor_and_cost_acfs',
+           'Compare serial dependence in the recovered sensor draws and the held-out budget residuals.',
+           f'Adjusted Ljung–Box rejects {sensor_reject}/{sensor_report["eligible_whiteness_tests"]} '
+           f'eligible sensor runs and {cost_reject}/{len(p)} eligible forecast rollouts. '
+           f'{sensor_reading} {cost_reading} The gray sensor band shows the widest nominal '
+           '95% pointwise limit across channels.')
+
+
+@plt.rc_context(FIGURE_STYLE)
 def forecast_diagram(out):
-    fig, ax = plt.subplots(figsize=(10, 3))
+    fig, ax = plt.subplots(figsize=(10.8, 3.4))
     ax.set(xlim=(0, 1), ylim=(0, 1))
     ax.axis('off')
-    for x, y, label in (
-        (.10,.67,'Nonlinear NRHO\n+ commanded burns'),
-        (.33,.67,'LSO angles\n+ sensor noise'),
-        (.57,.67,'Navigation filter\nDeparture, covariance, phase'),
-        (.85,.67,'Cost forecast\nNext-window Δv'),
-        (.57,.20,'Guidance planner\nExecutes burns'),
-        (.85,.20,'Annual backtest\nSum disjoint windows'),
+
+    def box(cx, cy, label, width, fill, edge):
+        height = .16
+        ax.add_patch(FancyBboxPatch((cx-width/2, cy-height/2), width, height,
+                                    boxstyle='round,pad=.012,rounding_size=.018',
+                                    facecolor=fill, edgecolor=edge, linewidth=1.1))
+        ax.text(cx, cy, label, ha='center', va='center', fontsize=10)
+
+    blue, green, gray = '#edf2ff', '#ecf5ec', '#f4f4f4'
+    dark = '#353946'
+    for x, y, text, width, fill, edge in (
+        (.11,.68,'Nonlinear NRHO',.16,gray,dark),
+        (.325,.68,'LSO measurements',.15,gray,dark),
+        (.57,.68,'State estimate + covariance\nReference phase',.22,blue,BLUE),
+        (.86,.68,'Next-window Δv forecast',.22,green,GREEN),
+        (.57,.28,'Guidance planner',.19,blue,BLUE),
+        (.86,.28,'One-year rolling budget\nDisjoint windows',.22,green,GREEN),
     ):
-        ax.text(x,y,label,ha='center',va='center',
-                bbox=dict(boxstyle='round,pad=.4',fc='#edf1ff',ec=BLUE))
-    for x0,y0,x1,y1 in ((.19,.67,.26,.67),(.405,.67,.437,.67),(.707,.67,.775,.67),
-                         (.57,.56,.57,.31),(.85,.56,.85,.31),(.46,.20,.10,.20),
-                         (.10,.20,.10,.56)):
-        ax.annotate('', xy=(x1,y1), xytext=(x0,y0), arrowprops={'arrowstyle':'->'})
+        box(x,y,text,width,fill,edge)
+    for x0,y0,x1,y1 in ((.207,.68,.238,.68),(.414,.68,.445,.68),(.696,.68,.734,.68),
+                         (.57,.585,.57,.375),(.86,.585,.86,.375)):
+        ax.annotate('', xy=(x1,y1), xytext=(x0,y0),
+                    arrowprops={'arrowstyle':'->','color':dark,'lw':1.25,'shrinkA':0,'shrinkB':0})
+    ax.annotate('', xy=(.11,.585), xytext=(.459,.28),
+                arrowprops={'arrowstyle':'->','color':BLUE,'lw':1.25,
+                            'connectionstyle':'angle,angleA=180,angleB=90,rad=0',
+                            'shrinkA':0,'shrinkB':0})
+    ax.text(.28,.31,'Executed burn',ha='center',color=BLUE,fontsize=9)
+    ax.annotate('Sensor noise', xy=(.325,.775), xytext=(.325,.92), ha='center', va='center',
+                color=RED, fontsize=9, arrowprops={'arrowstyle':'->','color':RED,'lw':1.})
     finish(fig, out, 'rolling_forecast_block_diagram',
-           'Separate the control loop from the forecast issued for fuel budgeting.',
-           'The navigation filter feeds both branches. Only the planner commands burns. The forecasting branch predicts the cost those commands will accumulate over the next window.')
+           'Trace the measurements through navigation into the forecast and the control loop.',
+           'The forecast uses departure, covariance-derived uncertainty and phase. Forecasts estimate cost. The planner commands burns.')

@@ -39,7 +39,7 @@ INTRO = [
 ('md', r'''
 # 1. Identify a rolling station-keeping cost forecast
 
-At each daily forecast origin, predict the commanded $\Delta v$ over the next 5, 10, or 15 days. Use the estimated departure from the nominal NRHO, state uncertainty, and orbital phase. The forecast is a fuel-budget estimate under the fixed guidance policy. Notebook 02 checks it on held-out trajectories and reports the one-year cost and corridor performance.
+The **operational system lag** is the 5-, 10-, or 15-day window over which we budget commanded $\Delta v$. We test those planning windows as candidate burn cadences for budgeting. Forecasts update daily, and the same guidance policy determines actual burn timing at every candidate lag. Use the estimated departure from the nominal NRHO, state uncertainty, and orbital phase. The forecast is a fuel-budget estimate under the fixed guidance policy. Notebook 02 checks it on held-out trajectories and reports the one-year cost and corridor performance.
 
 ## 1. Experiment — collect forecast inputs and labeled costs
 
@@ -56,68 +56,69 @@ table(['Split','Independent rollouts','Days per rollout','Seed range'],
 
 LSO angles enter the navigation filter. The forecast receives its estimated state and covariance, plus reference phase. In this simulation, additive sensor noise can be recovered by subtracting the noiseless angle at the true simulated state.
 '''),
-('code', '''
-from halo_tracking import lso_diagnostics as ld
-from halo_tracking import lso_evidence as evidence
-training = optical['training']
-noise = training.angles - evidence.ideal_angles_at_truth(orbit, training)
-noise[..., 0] = sk.wrap(noise[..., 0])
-noise = noise.reshape(*noise.shape[:2], -1)/sk.ARCSEC
-sensor = ld.residual_report(noise, training.u, orbit.settings['residual_lags'])
-n = sensor['eligible_whiteness_tests']
-rejections = np.count_nonzero(sensor['ljung_box_holm_p'] < orbit.settings['alpha'])
-decision = ('No detectable serial dependence at the tested lags.' if n and not rejections else
-            'The whiteness check flags serial dependence in eligible runs.' if rejections else
-            'No contiguous runs were eligible.')
-display(Markdown(f'**Sensor-noise check.** Holm-adjusted Ljung–Box rejects {rejections}/{n} runs. {decision}'))
-'''),
 ('md', r'''
 ### Stationarity of the forecast features
 
-Read the ADF and KPSS columns together for each row. ADF rejection is evidence against a unit root. Failure to reject leaves the unit-root question open. KPSS rejection is evidence against level stationarity. Count joint support only when ADF rejects and KPSS does not reject on the **same rollout**. The phase coordinates are deterministic and are shown over time.
+Read the ADF and KPSS columns together for each row. ADF rejection is evidence against a unit root. Failure to reject leaves the unit-root question open. KPSS rejection is evidence against level stationarity. Count joint support only when ADF rejects and KPSS does not reject on the **same rollout**. The phase coordinates are deterministic and are shown over time. The shaded band shows pointwise mean ± one standard deviation across rollouts. The two flag columns count rollouts with at least one of four segment means or variances outside the Studio 06 correlation-adjusted pointwise bands.
 '''),
 ('code', '''
 rows = cr.feature_moments(records['training'], OUT/'figures')
-table(['Forecast feature','ADF conclusion','KPSS conclusion','Joint reading'], rows)
-display(Markdown(
-    '**Uncertainty.** ADF rejects a unit root in 1/5 position-uncertainty rollouts and 2/5 '
-    'velocity-uncertainty rollouts. KPSS rejects level stationarity in 1/5 and 2/5, respectively. '
-    'The tests do not support treating either uncertainty series as uniformly level-stationary. '
-    'The phase coordinates cycle by construction.'))
+table(['Forecast feature','ADF conclusion','KPSS conclusion','Joint reading',
+       'Mean flag','Variance flag'], rows)
+by_feature = {row[0]: row[1:] for row in rows}
+for name in cf.FEATURES[6:8]:
+    adf, kpss, _, mean, variance = by_feature[name]
+    display(Markdown(f'**{name}.** ADF and KPSS results vary across training rollouts. '
+                     f'ADF: {adf}. KPSS: {kpss}. The segment checks flag shifts in '
+                     f'the mean in {mean} and in variance in {variance}.'))
+cr.feature_acfs(records['training'], OUT/'figures')
+'''),
+('md', r'''
+### Welch spectra, coherence, and frequency response
+
+Use each feature and executed daily burn cost to screen for shared frequencies. Welch PSD locates spectral power. Coherence measures the strength of linear association at each frequency. The pairwise FRF estimates gain and phase where coherence reaches 0.8, a descriptive cutoff. State, uncertainty and burn cost evolve together under the executed policy. Read supported bins as closed-loop associations.
+'''),
+('code', '''
 cr.spectral_screen(records['training'], OUT/'figures')
 '''),
 ('md', r'''
-## 2. Structure — predict the cost of a fixed horizon
+## 2. Structure — predict the cost over a fixed lag
 
-The output is $\sum\|\Delta\mathbf v_k\|$ for burns in the half-open window $[t,t+H)$. It is the cost that this fixed guidance policy incurs, including costs in windows where the policy fails the corridor. Record failures separately. The predictors use signed position and velocity departures, position and velocity uncertainty $\sqrt{\mathrm{tr}(P_{\rm pos})}$ and $\sqrt{\mathrm{tr}(P_{\rm vel})}$, and sine and cosine of phase. The two uncertainty features are RMS spreads derived from the covariance. The forecast also receives the six estimated departure components. LSO angles are measurements used upstream to form those estimates.
+The output is $\sum\|\Delta\mathbf v_k\|$ for burns in the half-open window $[t,t+H)$. It is the cost that this fixed guidance policy incurs, including costs in windows where the policy fails the corridor. Record failures separately. The predictors use signed position and velocity departures, position and velocity uncertainty $\sqrt{\mathrm{tr}(P_{\rm pos})}$ and $\sqrt{\mathrm{tr}(P_{\rm vel})}$, and sine and cosine of phase. The two uncertainty features are RMS spreads derived from the covariance. The forecast also receives the six estimated departure components. LSO angles are measurements used upstream to form those estimates. The simulated NRHO dynamics are nonlinear and the local state transition changes with orbital phase. At a burn, velocity changes impulsively and position is continuous. The subsequent departure evolves under the orbit dynamics. Those properties motivate including phase in the regression and limit interpretation of a single linear FRF.
 
 ## 3. Orders — compare current-state and history models
 
-Compare a constant budget, departure alone, departure plus phase, all current features, and all current features plus executed burn cost over the preceding five days. Early forecasts use the history available since rollout start. That extra feature tests one form of memory. The forecast horizon controls how far forward we predict, and the daily update cadence controls when forecasts are issued.
+Compare a constant budget, departure alone, departure plus phase, all current features, and all current features plus executed burn cost over the preceding five days. Early forecasts use the history available since rollout start. That extra feature tests one form of memory. These feature sets define regression order. The optional history feature tests whether recent commanded cost adds predictive information at a fixed operational lag. The simulator injects noise at the LSO measurements, and navigation propagates that uncertainty into the forecast features. The budget regression fits a conditional cost and calibrates its errors empirically. Notebook 02 tests their remaining temporal structure.
 
 ## 4. Estimate — select on training and validation rollouts
 
-Fit least squares on nonoverlapping training windows. Use nominal Gaussian BIC to compare orders **within each horizon**. Consecutive windows in one rollout can still be dependent, so use BIC as a complexity diagnostic. Compare validation MAE relative to the corresponding constant budget on common forecast dates. Treat scores within one percentage point of the best baseline-relative MAE as comparable. Within that tolerance, prefer a shorter horizon and then lower BIC. Estimate the 90% forecast interval from the validation errors. Nonnegative forecasts enforce the physical cost bound.
+Fit least squares on nonoverlapping training windows. Use nominal Gaussian BIC to compare regression sizes **within each lag**, where candidates share the same target and training windows. Consecutive windows in one rollout can still be dependent, so use BIC as a complexity diagnostic. Choose operational system lag using validation MAE relative to a same-lag constant budget on common forecast dates. Treat scores within one percentage point of the best baseline-relative MAE as comparable. Within that tolerance, prefer a shorter lag and then lower BIC. Estimate the 90% forecast interval from the validation errors. Nonnegative forecasts enforce the physical cost bound.
 '''),
 ('code', '''
 selected, candidates = cf.compare_models(records)
-table(['Horizon [days]', 'Model', 'ΔBIC within horizon', 'Validation MAE [m/s]', 'MAE / constant'],
-      [(q['horizon'], q['name'], f"{q['delta_bic']:.1f}", f"{q['validation_mae']:.4f}",
-        f"{q['relative_mae']:.2f}") for q in candidates])
-history = [q for q in candidates if q['name'] == 'Current + burn history']
-current = [q for q in candidates if q['name'] == 'Current inputs']
-chosen_now = next(q for q in current if q['horizon'] == selected['horizon'])
-chosen_history = next(q for q in history if q['horizon'] == selected['horizon'])
-history_change = chosen_now['validation_mae']-chosen_history['validation_mae']
-display(Markdown(f"**Selection.** Use {selected['name'].lower()} for {selected['horizon']} days. "
+lag_choices = [cf.preferred_order([q for q in candidates if q['horizon'] == lag])
+               for lag in cf.HORIZONS]
+display(Markdown('**Choose operational system lag.** Compare the gain over the constant budget for each lag.'))
+table(['Operational system lag [days]', 'Preferred model', 'Validation MAE [m/s]', 'MAE / constant'],
+      [(q['horizon'], q['name'], f"{q['validation_mae']:.4f}", f"{q['relative_mae']:.1%}")
+       for q in lag_choices])
+at_selected_lag = [q for q in candidates if q['horizon'] == selected['horizon']]
+display(Markdown(f"**Choose regression order at the {selected['horizon']}-day lag.** "
+                 "ΔBIC is measured from the lowest BIC for this target."))
+table(['Model', 'Coefficients incl. intercept', 'ΔBIC', 'Validation MAE [m/s]'],
+      [(q['name'], len(q['beta']), f"{q['delta_bic']:.1f}", f"{q['validation_mae']:.4f}")
+       for q in at_selected_lag])
+chosen_now = next(q for q in at_selected_lag if q['name'] == 'Current inputs')
+chosen_history = next(q for q in at_selected_lag if q['name'] == 'Current + burn history')
+display(Markdown(f"**Selection.** Use {selected['name'].lower()} at the {selected['horizon']}-day operational lag. "
                  f"Its validation MAE is {selected['relative_mae']:.1%} of the constant budget's. "
                  f"Adding five-day burn history changes MAE at this horizon by "
-                 f"{-history_change:+.5f} m/s (history model minus current-input model)."))
+                 f"{chosen_history['validation_mae']-chosen_now['validation_mae']:+.5f} m/s (history model minus current-input model)."))
 '''),
 ('md', r'''
 ### Summary — model to take into held-out validation
 
-The feature diagnostics show phase cycling and rollout-specific departures from stationarity. The validation comparison selects a **5-day forecast updated daily**, using current departure, uncertainty, and phase. The tested five-day burn-history feature changes validation MAE by only 0.00003 m/s at that horizon. Keep the simpler current-input model for the independent test.
+Use the selected operational lag for short-window forecasts and reserve the year for aggregate reporting. Check forecast residuals, cumulative cost, and corridor compliance next on unseen rollouts.
 ''')]
 
 
@@ -126,29 +127,44 @@ MODEL = [
 ('md', r'''
 # 2. Validate the forecast and check the full-year corridor
 
-Use the model and horizon selected on independent validation rollouts. Apply them to three untouched one-year trajectories. The year is the reporting period. The forecasts are issued from the information available at each window start.
+Use the model and operational system lag selected on independent validation rollouts. Apply them to three untouched one-year trajectories. The year is the reporting period. The forecasts are issued from the information available at each window start.
 '''),
 ('code', SETUP+'''
 selected, candidates = cf.compare_models(records)
-display(Markdown(f"**Frozen forecast.** {selected['name']} · {selected['horizon']}-day horizon. "
+display(Markdown(f"**Frozen forecast.** {selected['name']} · {selected['horizon']}-day operational system lag. "
                  "Use the same fixed guidance policy as in training."))
 '''),
 ('md', r'''
 ## 5. Validate — test on unseen one-year rollouts
 
-Use the selected model and its same-horizon constant benchmark. Check causal input–output correlation against realized future cost and input–residual correlation against forecast error. Positive lead means the feature occurs earlier. Overlapping daily windows and orbital phase can induce correlations, so treat the CCF peaks as descriptive. Compare the frozen models for all three horizons again on common test dates. Report the chosen model on all its eligible test windows in the scatter plot. The sensor-whiteness test belongs to Notebook 01.
+Use the selected model and its same-horizon constant benchmark. Check input–output correlation against realized future cost and input–residual correlation against forecast error. Positive lead means the feature occurs earlier. Overlapping daily windows and orbital phase can induce correlations, so treat the CCF peaks as descriptive. Compare the frozen models for all three horizons again on common test dates. Report the chosen model on all its eligible test windows in the scatter plot.
 '''),
 ('code', '''
 test = cf.test_forecasts(selected, records['test'])
 baseline = next(q for q in candidates if q['name'] == 'Constant budget' and q['horizon'] == selected['horizon'])
 reference = cf.test_forecasts(baseline, records['test'])
 horizon_scores = cf.compare_test_horizons(candidates, records['test'])
-table(['Horizon [days]', 'Frozen model', 'Test MAE [m/s]', 'Constant MAE [m/s]', 'Interval coverage'],
+table(['Operational system lag [days]', 'Frozen model', 'Test MAE [m/s]', 'Constant MAE [m/s]', 'Interval coverage'],
       [(h, name, f'{mae:.3f}', f'{constant:.3f}', f'{coverage:.0%}')
        for h, name, mae, constant, coverage in horizon_scores])
 ccf_rows = cr.causal_ccfs(records['training'], test, selected['horizon'], OUT/'figures')
 table(['Feature', 'Peak cost lead [day]', 'Cost CCF', 'Peak error lead [day]', 'Error CCF'], ccf_rows)
 cr.forecast_validation(test, reference, OUT/'figures')
+'''),
+('md', r'''
+### Residual whiteness
+
+The recovered sensor draws test the simulated measurement noise. Budget errors test remaining forecast dependence after the regression. Use disjoint cost windows for the budget ACF so adjacent values share no burns. The two ACFs use different time scales.
+'''),
+('code', '''
+from halo_tracking import lso_diagnostics as ld
+from halo_tracking import lso_evidence as evidence
+training = optical['training']
+noise = training.angles - evidence.ideal_angles_at_truth(orbit, training)
+noise[..., 0] = sk.wrap(noise[..., 0])
+noise = noise.reshape(*noise.shape[:2], -1)/sk.ARCSEC
+sensor = ld.residual_report(noise, training.u, orbit.settings['residual_lags'])
+cr.residual_acfs(noise, sensor, test, selected['horizon'], orbit.dt_s/3600, OUT/'figures')
 '''),
 ('md', r'''
 ## 6. Use the model — full-year corridor and Δv
