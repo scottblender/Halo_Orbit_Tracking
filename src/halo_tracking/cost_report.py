@@ -217,35 +217,51 @@ def forecast_validation(test, last_origin, horizon, out):
 
 
 @plt.rc_context(FIGURE_STYLE)
-def annual_cost(years, test, limits, out):
+def annual_cost(years, test, limits, out, *, uncontrolled):
+    """Compare the held-out daily peak departures with the no-burn baseline."""
     fig, (position, velocity, cost) = plt.subplots(3, 1, figsize=(9, 7.4), sharex=True)
     seeds = {int(record['seed']): record for record in test}
-    peak_values = []
-    for year, color in zip(years, plt.cm.viridis(np.linspace(.1, .77, len(years)))):
-        day, seed = year['days'], year['seed']
-        record = seeds[seed]
-        peaks = record['corridor_peaks']
-        peak_values.append(peaks.max(axis=0))
-        for j, ax in enumerate((position, velocity)):
-            ax.stairs(peaks[:, j], record['corridor_edges'], baseline=None,
-                      color=color, lw=.9, label=f'Seed {seed}')
+    records = [seeds[y['seed']] for y in years]
+    edges = records[0]['corridor_edges']
+    days = years[0]['days']
+    if any(not np.array_equal(r['corridor_edges'], edges) for r in records):
+        raise ValueError('Held-out corridor time bins must agree')
+    if any(not np.array_equal(y['days'], days) for y in years):
+        raise ValueError('Held-out forecast windows must agree')
+    daily = np.stack([r['corridor_peaks'] for r in records])
+    peak_values = daily.max(axis=1)
+    baseline_days, baseline_state, _ = uncontrolled
+    use = baseline_days <= days[-1]
+    baseline_days, baseline_state = baseline_days[use], baseline_state[use]
+    baseline_edges, baseline = cf.daily_corridor_peaks(
+        baseline_days, np.linalg.norm(baseline_state[:, :3], axis=1),
+        np.linalg.norm(baseline_state[:, 3:], axis=1), baseline_days[-1])
+    for j, ax in enumerate((position, velocity)):
+        data = daily[:, :, j]
+        low, high = data.min(axis=0), data.max(axis=0)
+        ax.fill_between(edges, np.r_[low, low[-1]], np.r_[high, high[-1]],
+                        step='post', color=BLUE, alpha=.19, label='Range across guided runs')
+        ax.stairs(data.mean(axis=0), edges, baseline=None, color=BLUE,
+                  lw=1., label=f'Mean of {len(years)} guided runs')
+        ax.stairs(baseline[:, j], baseline_edges, baseline=None, color='.25',
+                  lw=1.15, label='No-burn example')
+        for year in years:
             if year['first_exit'] is not None:
-                ax.axvline(year['first_exit'], color=color, lw=.7, ls=':')
-        cost.plot(day, year['actual'], color=color)
-        cost.plot(day, year['predicted'], color=color, ls='--')
+                ax.axvline(year['first_exit'], color=RED, lw=.7, ls=':')
     for ax, limit, label, unit in zip((position, velocity), limits,
                                     ('Peak position deviation', 'Peak velocity deviation'), ('km', 'm/s')):
-        ax.axhline(limit, color=RED, lw=1., ls='--')
+        ax.axhline(limit, color=RED, lw=1., ls='--', label='Departure limit')
+        ax.set_yscale('symlog', linthresh=limit, linscale=2)
         ax.set(ylabel=f'{label} [{unit}]', ylim=(0, max(1.12*limit, ax.get_ylim()[1])))
-        ax.annotate(f'{limit:g} {unit} limit', (1, limit), xycoords=('axes fraction', 'data'),
-                    xytext=(-4, 4), textcoords='offset points', ha='right', color=RED, fontsize=8)
-    position.legend(frameon=False, fontsize=8, ncol=len(years), loc='lower left',
+    position.legend(frameon=False, fontsize=8, ncol=2, loc='lower left',
                     bbox_to_anchor=(0, 1.01))
-    position.set_title('Daily corridor departures and cumulative burn cost', pad=25)
+    position.set_title('Guided departures versus an uncontrolled trajectory', pad=35)
+    cost.plot(days, np.mean([y['actual'] for y in years], axis=0),
+              color=BLUE, label='Mean actual burn total')
+    cost.plot(days, np.mean([y['predicted'] for y in years], axis=0),
+              color=GREEN, ls='--', label='Mean forecast total')
     cost.set(xlabel='Elapsed time [day]', ylabel='Cumulative burn total [m/s]',
-             xlim=(0, years[0]['days'][-1]))
-    cost.plot([], [], color='.3', label='Actual commands')
-    cost.plot([], [], color='.3', ls='--', label='Rolling forecast')
+             xlim=(0, days[-1]))
     cost.legend(frameon=False, fontsize=8, loc='upper left')
     finish(fig, out, 'annual_rolling_cost')
     return [(y['seed'], f'{y["actual"][-1]:.3f}', f'{y["predicted"][-1]:.3f}',

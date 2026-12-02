@@ -352,14 +352,15 @@ display(Markdown(
 
 **Purpose.** Check whether the guidance policy stays within the sampled corridor and how closely the budget tracks annual burn cost.
 
-**Reason.** Compare each day’s peak departures with the 10 km and 0.1 m/s limits. Sum costs over disjoint windows so each burn contributes once.
+**Reason.** Compare each day's peak departures with the 10 km and 0.1 m/s limits. The blue trace is the mean of the three guided runs' daily peaks, and shading shows their range. Compare it with the separate no-burn example from Notebook 01, plotted only through its propagation cutoff. The departure axes are linear through the limit and logarithmic above it. Sum burn totals over disjoint windows and average the cumulative curves across the three guided runs.
 '''),
 ("code", r'''
 years = cf.annual_backtest(selected, records['training'], records['test'])
 limits = [orbit.settings['position_limit_km'], orbit.settings['velocity_limit_m_s']]
 table(['Seed', 'Actual annual burn total [m/s]', 'Forecast annual burn total [m/s]',
        'Peak position deviation [km]', 'Peak velocity deviation [m/s]', 'Within limits'],
-      cr.annual_cost(years, records['test'], limits, OUT/'figures'))
+      cr.annual_cost(years, records['test'], limits, OUT/'figures',
+                     uncontrolled=sk.uncontrolled(orbit)))
 by_seed = {int(r['seed']): r for r in records['test']}
 annual = dict(horizon=int(selected['horizon']), model=selected['name'], corridor_limits=limits,
               final_window=float(years[0]['final_window']), rollouts=[
